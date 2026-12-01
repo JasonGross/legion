@@ -302,9 +302,15 @@ type IdleView struct {
 	// (decision 12 of dispatch://INFRA-3759).
 	Paused bool
 	// PauseHeld is whether a pause's hold stands on the pod (project_pause_pod_holds): a pod whose
-	// roles a pause stopped, which stays until a role of it is ready again or something deletes it
-	// (decision 13).
+	// roles a pause stopped, kept with its disk. The hold ends when the resume finds a role of the
+	// pod live, when a role of it becomes ready, or when something takes the pod, the release of
+	// an unused held pod after the resume included (store.PausePodHoldEnd).
 	PauseHeld bool
+	// PauseUnused is whether nothing a pause left still needs the held pod, as the store's
+	// unusedPausePod reads it (the predicate the update round's read of the hold shares). It says
+	// nothing of the disk: the release of such a pod reads a pod-owned disk first
+	// (workflow.UnownedPodRelease).
+	PauseUnused bool
 	// Holding is whether a hold streak of this pod is running (store's pod_holds). The rule
 	// never reads it: it is here because the daemon's pass needs it to know whether it has a
 	// streak to end, and the view is the one read of the pod that pass already makes.
