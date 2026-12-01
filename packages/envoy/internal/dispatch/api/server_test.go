@@ -205,9 +205,6 @@ type testServerOptions struct {
 	// queues none.
 	agentPublisher   AgentPublisher
 	noAgentPublisher bool
-	// agentWatchInterval replaces how often an agent view re-arms its session (ten seconds), so a
-	// test of the re-arm need not wait one out.
-	agentWatchInterval time.Duration
 	// embedder wires meaning search (LEGION-549); nil (every test but the meaning search tests'
 	// own) is the deployment with no embedder configured, where search answers keyword-only.
 	embedder embed.Embedder
@@ -250,6 +247,18 @@ type testServerOptions struct {
 	// clock.Real(), and a test whose sockets must not end on a late pong passes clocktest.Held(), or
 	// a fake it moves to each deadline.
 	liveSocketClock clock.Clock
+	// liveSocketPingClock is the server's Deps.LiveSocketPingClock, which a live socket's pings and
+	// heartbeat frames run on: nil is clock.Real(), and a test that drives the heartbeat passes a
+	// fake it moves a heartbeat at a time.
+	liveSocketPingClock clock.Clock
+	// goingStreamPollClock is the server's Deps.GoingStreamPollClock, which an open going stream's
+	// wait between two reads of its run runs on: nil is clock.Real(), and a test that drives a
+	// stream's polls passes a fake it moves to each poll the stream has armed.
+	goingStreamPollClock clock.Clock
+	// bodyDrainClock is the server's Deps.BodyDrainClock, which a drain of a request's body reads
+	// its read deadline from: nil is clock.Real(), and a test that judges a drain's deadline passes
+	// a fake standing at the moment it judges it from.
+	bodyDrainClock clock.Clock
 	// liveKinds adds view kinds to the ones a live socket serves beside the delivery views, or
 	// replaces them, before any socket opens.
 	liveKinds map[string]liveKind
@@ -511,12 +520,12 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 	}
 	deps.LiveSocketAge = options.liveSocketAge
 	deps.LiveSocketClock = options.liveSocketClock
+	deps.LiveSocketPingClock = options.liveSocketPingClock
+	deps.GoingStreamPollClock = options.goingStreamPollClock
+	deps.BodyDrainClock = options.bodyDrainClock
 	mux := http.NewServeMux()
 	served := register(mux, lifetime, deps)
 	maps.Copy(served.liveKinds, options.liveKinds)
-	if options.agentWatchInterval != 0 {
-		served.agentWatchInterval = options.agentWatchInterval
-	}
 	served.duplicateBound = options.duplicateBound
 	served.inboxStatementBound = options.inboxStatementBound
 	served.mentionLookupBound = options.mentionLookupBound
