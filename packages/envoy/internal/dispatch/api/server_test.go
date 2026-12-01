@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -151,12 +152,17 @@ type testServerOptions struct {
 	// settle is the document closer delay. The default keeps settlement-dependent
 	// tests fast; a test that holds an issue row lock across the seeded spec's
 	// settlement passes a delay that cannot fire before it finishes, because that
-	// settlement locks the same row and would otherwise queue behind the test.
+	// settlement locks the same row and would otherwise queue behind the test. It
+	// stays zero where documentClock is set, whose service runs docs.DefaultSettle
+	// (newRegisteredTestServer refuses the two together).
 	settle time.Duration
-	// documentClock is the document service's Deps.Clock, which each room's settlement timer runs
-	// on beside the service's other bounds and waits (docs.Deps.Clock): nil is the real clock, and
-	// a test that drives a settlement passes a clocktest fake and moves it past settle. Set, it is
-	// also the moment the reference excerpt reconciliation stamps and judges its retries at.
+	// documentClock is the document service's clock (docs.Deps.Clock), which each room's settlement
+	// timer runs on beside the service's other bounds and waits; nil is the real clock. Where it is
+	// set the service runs production's settle delay (Deps.Settle stays zero, docs.DefaultSettle):
+	// a test that drives a settlement moves the fake to the timer's deadline, and a test that needs
+	// no settlement passes a fake it never moves (clocktest.Held()), so no settlement runs during
+	// the test. Set, it is also the moment the reference excerpt reconciliation stamps and judges
+	// its retries at.
 	documentClock clock.Clock
 	// oidc is the service-account token verifier; nil is the unconfigured
 	// deployment, whose bearer handling is untouched by that feature.
@@ -386,8 +392,11 @@ func newTestServer(t testing.TB, options testServerOptions) (http.Handler, *stor
 // delivery hub and open sockets a socket test reads.
 func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Handler, *store.Store, Deps, *server) {
 	t.Helper()
+	if options.documentClock != nil && options.settle != 0 {
+		t.Fatalf("testServerOptions: documentClock and settle are both set; a server on a fake document clock runs production's settle (docs.DefaultSettle)")
+	}
 	settle := options.settle
-	if settle == 0 {
+	if options.documentClock == nil && settle == 0 {
 		settle = 20 * time.Millisecond
 	}
 	lifetime := options.lifetime
@@ -416,11 +425,19 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 		socketIdentity = headerIdentity(database)
 	}
 	documentService := docs.New(docs.Deps{
-		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Identity: socketIdentity,
-		Origins: origins, Clock: options.documentClock,
+		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Clock: options.documentClock, Identity: socketIdentity,
+		Origins: origins,
 	})
 	t.Cleanup(func() {
-		if err := documentService.Shutdown(context.Background()); err != nil {
+		var err error
+		if options.documentClock != nil {
+			// The shutdown's drain budget runs on the service's clock, which a fake that no one
+			// moves never reaches, so the shared wait's give-up is its one bound.
+			err = docstest.Shutdown(t, testwait.Context(t), documentService)
+		} else {
+			err = documentService.Shutdown(context.Background())
+		}
+		if err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
 	})
