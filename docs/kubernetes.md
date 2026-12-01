@@ -5146,6 +5146,12 @@ A rollback that keeps `pod_replacements` can leave the column and the version ro
 20261130114611_claim_start_work, of dispatch://INFRA-4333, adds `claims.start_phase` and `claims.start_generation` at their defaults, the empty string and 0, and touches none of the six, so the block holds over it; a rollback to a release before it runs the way back in its own header first, with every daemon of the database stopped, which drops the two columns and deletes its version row.
 20261130141605_deployment_roles writes the role checks of `claims`, `phases` and `issue_releases` and the checks `issues_phase_check` and `issues_held_from_check` again, and touches none of the six, so the block holds over it; a rollback past it runs that migration's own way back first ([Rolling back the release whose deployment defines roles](#rolling-back-the-release-whose-deployment-defines-roles)), so that the roll-forward writes the checks again.
 20261130141611_observed_step_role, of dispatch://INFRA-4333, adds `issues.observed_step_role`, the role of the step an issue at `step`, or held from it, stands at as each write of the issue records it, filled from the plan rows of each such issue, and touches none of the six, so the block holds over it; a rollback to a release before it runs the way back in its own header first, which drops the column and deletes its version row, with every daemon of the database stopped: `issues` holds the rows of every project that shares the database, and a daemon of this release still running for another project would fail every write of an issue once the column is gone.
+
+20261201022639_project_controller_publish adds the controller publication outbox kind and allows one pending publication per project.
+20261201022640_controller_publication_revision adds the revision of a controller publication.
+The phase-entry rollback leaves both migrations in place.
+For their own steps, see **Rolling back or recovering controller publication** below.
+
 The `20261111225552` is the identifier of `20261111225552_phase_entry.up.sql`, whose header carries this same block;
 where that file carries another identifier in the release you roll back from, use that one.
 The SQL was run on 2026-11-13 at 04:00Z against PostgreSQL 18.6, on a scratch database that `internal/store`'s own `Migrate` took to the head of the branch the run was made on, as that head stood at that time, applying 133 migrations and leaving 133 versions recorded, the highest 20261112180548, and that held four outbox rows:
@@ -5153,6 +5159,77 @@ two supervise starts carrying `entry`, one of them `resendEntry` beside it, a su
 The first run printed `BEGIN`, three `ALTER TABLE`s, `UPDATE 2`, six `ALTER TABLE`s, `DELETE 1` and `COMMIT`, and the second printed the nine `NOTICE`s with their `ALTER TABLE`s, `UPDATE 0`, `DELETE 0` and the same `COMMIT`; both exited 0.
 After them the three assignment columns stood, none of the six entry columns did, `claims.leak_check_cause` still stood, `schema_version` held 132 rows with none of 20261111225552 and its highest still at 20261112180548, the two supervise payloads had lost both keys and kept every other key they carried — the `assignment` the second of them carried among them — and the `notice` row kept its own `entry`.
 Running `Migrate` again then applied that one migration a second time, reporting one migration applied: the six entry columns stood on the three tables again, the three assignment columns were dropped again, and `schema_version` held 133 rows, 20261111225552 among them and 20261112180548 still the highest.
+
+**Rolling back or recovering controller publication.**
+
+20261201022639_project_controller_publish extends `outbox_kind_check` to accept `project_controller_publish` and adds a partial unique index that allows one pending publication per project.
+It touches none of the phase-entry block's six columns.
+Keep the additive schema on rollback.
+Before starting a daemon that predates publication or switching to `dispatch_token_file`, stop all publishers for the affected project.
+Before clearing the binding, confirm that Dispatch finished processing every publication already sent by those publishers.
+A publication still in flight can restore a binding after a clear.
+Do not proceed if you cannot confirm the requests have finished.
+While Dispatch still serves the route, clear the binding with `PUT /api/v1/projects/<KEY>/controller` and `{"session":null}` on a credential that can write the project's issues.
+A bearer that does not prove a session must also send its session actor in the body: `"actor":{"kind":"session","id":"<session-id>"}`.
+Confirm that `GET` on the same route returns `session: null` before starting the earlier daemon.
+That daemon cannot maintain the binding and ignores the new outbox kind.
+To discard a pending publication for one project, delete only its `project_controller_publish` row, whose `outbox.issue` is the bare project key.
+Before restoring an older `outbox_kind_check` that excludes this kind, delete all pending rows of this kind with publishers stopped.
+A broker-enabled daemon that supports publication queues the current controller at boot, even if no row was pending.
+
+20261201022640_controller_publication_revision adds `controllers.publication_revision`, a non-null `bigint` that starts at 1 on existing rows.
+Capability mints, registrations, and broker-enabled boots advance the revision on the daemon's controller row.
+It touches none of the phase-entry block's six columns.
+Leave the revision column in place on rollback.
+An earlier daemon can change the registered session without advancing the revision.
+When the publisher returns on the same database, its boot advances the revision before it sends the new session.
+
+A reset or an older backup can leave the daemon's revision behind Dispatch's.
+Dispatch ignores a lower revision and returns its current record.
+The daemon logs a warning with both revisions when they differ.
+
+Stop all publishers and clear the Dispatch binding before you start a broker-enabled daemon on a reset or restored database.
+Boot can advance a restored revision even if the stored session belongs to a retired controller.
+
+1. Stop all publishers for the project.
+   Confirm that Dispatch processed their requests.
+   Clear the project's binding as described above.
+
+2. Read `GET /api/v1/projects/<KEY>/controller`.
+   Confirm that `session` is `null`.
+   Record the returned `revision`, which the clear does not reset.
+   Skip step 4 if `revision` is `null`, which means Dispatch has not accepted a publication.
+
+3. Check the `controllers` row for the lower-case project key in the daemon database before boot.
+   Proceed only if the row is absent, the session is empty, or the session belongs to the intended controller.
+   If the session is retired or unverified, keep publication stopped.
+   Replace the registration through the normal startup procedure on a daemon that does not publish.
+   Use this release without `dispatch_token_broker`, or use a release from before controller publication.
+   Stop that daemon and check the row again.
+
+4. If the existing row's revision is lower than the value from `GET`, an authorized database operator can raise it.
+   Keep all publishers stopped.
+   Connect to the [daemon's database](#reaching-the-daemons-database-by-hand) with `psql`.
+   Set `dispatch_revision` with `\set dispatch_revision <revision-from-GET>`.
+   Set `daemon_project` with `\set daemon_project <lower-case-project-key>`.
+   Run this statement:
+
+   ```sql
+   update controllers
+   set publication_revision = greatest(publication_revision, :'dispatch_revision'::bigint)
+   where project = :'daemon_project';
+   ```
+
+   This statement does not lower a revision or create a row.
+   It does not change the session or credential fields.
+
+5. Start the broker-enabled daemon.
+   If there is no registration, let `controller: daemon` register a new controller or run `legion controller start` under `controller: operator`.
+   If the daemon's revision is still behind, the binding stays clear while its revision advances.
+   To recover sooner once a row exists, stop the publishers again and repeat steps 1 through 5.
+
+6. Read `GET` again.
+   The controller can use the P0 exception only when Dispatch reports its current registered session.
 
 **Each issue's experiment assignments in the state (daemon API contract 141).**
 A release at contract 141 carries, on every issue of `GET /legion/v1/state`, `assignments`:
