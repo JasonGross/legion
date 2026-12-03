@@ -141,6 +141,8 @@ on:
       - 'packages/daemon/internal/yamlerr/**'
       - 'packages/envoy/go.mod'
       - 'packages/envoy/go.sum'
+      - 'packages/envoy/go.work'
+      - 'packages/envoy/go.work.sum'
       - 'packages/envoy/agentloop/**'
       - 'packages/envoy/awsbody/**'
       - 'packages/envoy/cipheraddr/**'
