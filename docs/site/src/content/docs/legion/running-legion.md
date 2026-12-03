@@ -1719,6 +1719,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   agents in a tool call: 1 — WIDGETS-12 tester "bash toolu_01F3 since 2026-10-03T10:41:07Z"
   pending Dispatch status writes: none
   held lifecycle rows: none
+  refused issue branches: none
   claims nothing will wake: none
   webhook App missing: none
   consumer legion-go-WIDGETS-dispatch: 0 waiting
@@ -1866,6 +1867,10 @@ Closing the terminal leaves the project without one, and the daemon logs
   A shell command Oh My Pi backgrounded (a plain one still running after about a minute, or at
   once when a message is steered into the turn) is an ended call here while its process runs on:
   `none` says no agent is parked in a call, not that nothing runs on its machine.
+
+  The `refused issue branches` block names each issue whose branch row was refused for good.
+  Each line gives the row, what it wrote, the refusal's kind, when, and the row's error.
+  The block says none when none stands.
 
   The `webhook App missing` lines name each served repository Dispatch's GitHub App is not known
   to be installed on, one line each with why (`webhook App missing on <repo>: <reason>`), or say
