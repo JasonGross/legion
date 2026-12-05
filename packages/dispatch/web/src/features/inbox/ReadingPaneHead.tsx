@@ -183,8 +183,7 @@ export function ReadingPaneHead({
   // approval only once every one reads approved at its requested version.
   const requestDocuments = useRequestDocuments(approval, artifact !== undefined);
   const allApproved = requestDocumentsApproved(requestDocuments);
-  // The Inbox hears the chip's review from its press, since its row is named leaving from there
-  // (`HeadReviewsContext`).
+  // Only Request changes tells the Inbox through this context that the row is leaving.
   const reviews = useContext(HeadReviewsContext);
 
   return (
