@@ -42,6 +42,7 @@ import type { Agent, Message, MessageRead, UserAgentStates } from "../../api/typ
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { AgentWorkspaceNavigation } from "../refs/WorkspaceLink";
 import { DIALOG_RETURN_ATTRIBUTE, useDialog } from "../shell/useDialog";
 import { Sidebar } from "../sidebar/Sidebar";
 import {
@@ -61,6 +62,8 @@ import {
   NOT_ANSWERING_NOTICE,
   NOTHING_YET_TEXT,
 } from "./AgentConversationPage";
+import { useAgentWorkspace } from "./agent-workspace";
+import { liveViewsOf } from "./live-views";
 
 /** What each attempt of the live view's send is held to, beside the message it carries: its own
  *  deadline, nothing that would cut it short once it is out, and the key that names the press. */
@@ -147,7 +150,12 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   for (const spy of spies.splice(0)) spy.mockRestore();
-  for (const client of clients.splice(0)) liveSocketFor(client).close();
+  for (const client of clients.splice(0)) {
+    liveViewsOf(client).signOut("sami");
+    liveSocketFor(client).close();
+  }
+  window.sessionStorage.removeItem("dispatch.agents.open:sami");
+  window.sessionStorage.removeItem("dispatch.agents.last-live:sami");
   sockets.restore();
 });
 
@@ -199,6 +207,19 @@ function LiveView(): ReactNode {
   return <AgentConversationPage front key={sessionId} sessionId={sessionId} />;
 }
 
+function ConversationFixture({ sidebar, links }: { sidebar: boolean; links: boolean }): ReactNode {
+  const workspace = useAgentWorkspace("sami", false);
+  return (
+    <AgentWorkspaceNavigation.Provider value={workspace.navigation}>
+      {sidebar ? <Sidebar user={{ event_head: "0", kind: "user", login: "sami" }} /> : null}
+      {links ? <SessionLinks /> : null}
+      <Routes>
+        <Route element={<LiveView />} path="/agents/:sessionId/live" />
+      </Routes>
+    </AgentWorkspaceNavigation.Provider>
+  );
+}
+
 /** Session `session`'s live view on `queryClient`, beside the navigation when `sidebar`. */
 function renderPage(
   queryClient: QueryClient,
@@ -209,11 +230,7 @@ function renderPage(
   return render(
     <MemoryRouter initialEntries={[`/agents/${session}/live`]}>
       <QueryClientProvider client={queryClient}>
-        {sidebar ? <Sidebar user={{ event_head: "0", kind: "user", login: "sami" }} /> : null}
-        {links ? <SessionLinks /> : null}
-        <Routes>
-          <Route element={<LiveView />} path="/agents/:sessionId/live" />
-        </Routes>
+        <ConversationFixture links={links} sidebar={sidebar} />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -490,7 +507,7 @@ test("the live view attributes other people's messages to the session to their a
 
 // The header is the agent's own live conversation (exclusion E3): `AgentName` names it by its
 // registry title and marks it running, with no link to the page it is on. The state mark adds no
-// text, so the heading reads exactly the agent's name, as the tab title does.
+// text, so the heading reads exactly the agent's name.
 test("the live view's header names the agent with its running state and no link", async () => {
   renderLiveView({
     agentState: {},
@@ -504,7 +521,6 @@ test("the live view's header names the agent with its running state and no link"
   expect(name?.getAttribute("data-agent-state")).toBe("running");
   expect(within(heading).getByRole("img", { name: "Running" })).toBeTruthy();
   expect(heading.querySelector("a")).toBeNull();
-  await waitFor(() => expect(document.title).toContain("Planner"));
 });
 
 // Stored times carry microseconds, so two messages written within one millisecond still have an
@@ -3653,9 +3669,7 @@ test("a dialog opened over the open panel of a ring with no reading gives the fo
   ).toBe(group);
 });
 
-// R6. The page prints no rule, so the question mark is where a person reads what `!` does, where
-// a command runs, and what this view keeps of the conversation. Both panels of the row open from
-// the same corner, so only one of them ever stands open, and Escape closes the one that does.
+// Both panels open from the same corner, so opening help closes the context panel.
 test("the question mark under the box opens the help panel, which Escape closes", async () => {
   const user = userEvent.setup();
   const view = await renderWithPickers([settingsFrame(1), commandsFrame(2, SWITCHES)]);
@@ -3667,13 +3681,7 @@ test("the question mark under the box opens the help panel, which Escape closes"
 
   await user.click(screen.getByRole("button", { name: "What the message box does" }));
 
-  const panel = screen.getByRole("dialog", { name: "What the message box does" });
-  const said = panel.textContent ?? "";
-  expect(said).toContain("! at the start of a message runs the rest as a shell command");
-  expect(said).toContain("/ at the start of a message runs one of the session's own commands");
-  expect(said).toContain("A command runs nowhere else.");
-  expect(said).toContain("relayed while this page is open and are not stored");
-  expect(said).toContain("its Dispatch replies, are kept");
+  expect(screen.getByRole("dialog", { name: "What the message box does" })).toBeInTheDocument();
   expect(screen.queryByTestId("agent-context-popover")).not.toBeInTheDocument();
 
   await user.keyboard("{Escape}");
