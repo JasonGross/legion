@@ -482,6 +482,9 @@ func TestReadmissionSpawnsAFreshArchitectAfterForgettingItsSession(t *testing.T)
 	if cleared := architectMachine.Claim(); cleared.Session != "" || cleared.SessionFile != "" {
 		t.Fatalf("architect after forget = %+v, want no recorded session", cleared)
 	}
+	// The refused resumes filled the architect's hour of failed launches. The re-admission is a
+	// person's todo on the root, a person's retry, so the start it writes names that re-admission
+	// (record.SuperviseRequest.Readmission) and launches the architect at once, with no hour passed.
 	before := len(rt.CallsOf("Spawn"))
 	resumed := len(resumesOf(rt, architect))
 

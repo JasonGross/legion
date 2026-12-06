@@ -2080,6 +2080,11 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	// report in verifying for a merge that is not this generation's.
 	stored.Generation++
 	stored.TreeGeneration = stored.Generation
+	// The generation this opens, and the sequence of the move in the issue's Dispatch event log,
+	// are the re-admission's own (record.Issue.Readmitted): every start it produces names it — the
+	// promotion's starts, the return of the tree's members and the first phase of the root — and
+	// each claim those starts reach starts the hour of its failed launches over once for it.
+	stored.ReadmittedGeneration, stored.ReadmittedSeq = stored.Generation, o.Seq
 	stored.NextChange, stored.MergerCompletionOwed = 0, false
 	stored.Status, stored.DispatchStatus = "todo", "todo"
 	stored.Rank = o.Rank
@@ -3489,8 +3494,11 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				//
 				// The architect start is not one of the starts that wait for a slot: this very
 				// transaction grants the tree whatever slot it needs, and an architect starts no
-				// phase worker.
-				if err := a.engine.StartArchitect(ctx, tx, issue); err != nil {
+				// phase worker. It names the root's re-admission where one opened this generation
+				// (workflow.Engine.StartPromotedArchitect): a root stands in the line only by a
+				// person's or the controller's todo, and that re-admission starts the hour of the
+				// architect's failed launches over once.
+				if err := a.engine.StartPromotedArchitect(ctx, tx, issue); err != nil {
 					return admitted, released, fmt.Errorf("start the architect of %s: %w", issue.Key, err)
 				}
 				if err := a.returnOwedMembers(ctx, tx, issue, issues, facts.OwedRows, carriedSlot, now); err != nil {
@@ -4447,7 +4455,7 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 				continue
 			}
 			started = true
-			if held, err = a.engine.StartPromotedWorker(ctx, tx, standing.scopes[i], owner, standing.carriedSlot); err != nil {
+			if held, err = a.engine.StartPromotedWorker(ctx, tx, standing.scopes[i], owner, standing.carriedSlot, root.Readmitted()); err != nil {
 				return err
 			}
 		}
@@ -4463,12 +4471,14 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 		for _, other := range standing.roles {
 			// No claim row, so the role has never run: there is no session to bring back and no
 			// task this start could carry, and the one it would make could only ever be woken by
-			// a message.
+			// a message. Each start is the re-admission's, which a person's or the controller's todo
+			// made, so it names the root's re-admission and starts the hour of the claim's failed
+			// launches over once (record.SuperviseRequest.Readmission).
 			if slices.Contains(standing.owners, other.role) || runs[other.token].Claim == nil {
 				continue
 			}
 			if err := a.enqueue(ctx, tx, member.Key, record.SuperviseRequest{Op: "start", Tree: member.Tree, Role: other.role,
-				Generation: member.GenerationOf("start", other.role), Phase: member.Phase}, now); err != nil {
+				Generation: member.GenerationOf("start", other.role), Phase: member.Phase, Readmission: root.Readmitted()}, now); err != nil {
 				return err
 			}
 		}

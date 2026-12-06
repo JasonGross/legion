@@ -1067,7 +1067,12 @@ What each part is for:
   so a deployment that wants fewer notices raises the number, to 596 at most),
   `review_round_cap` (3),
   `controller_wake_interval_seconds` (3600), and the supervision budgets `launch_failure_limit`
-  (3), `prompt_failure_limit` (3) and `prompt_retire_limit` (2).
+  (3), `prompt_failure_limit` (3) and `prompt_retire_limit` (2). `launch_failure_limit` also
+  bounds the failed launches of one claim within an hour: a claim that reaches it is launched no
+  more, and takes no turn of the wake pacing, until the oldest of them is an hour old, whatever the
+  workflow retries, unless the agent comes up ready, a person or the controller retries the claim,
+  or a person re-admits its issue, a move of it or its root back to `todo`
+  ([Supervision](/legion/legion/concepts/#supervision)).
   `controller_wake_interval_seconds` also sets the period of the daemon's status repair, which
   puts back the Dispatch status of every issue it works whose status is not the status of the
   phase that issue stands in, so raising it to quiet the controller slows that repair with it.
@@ -1084,10 +1089,17 @@ What each part is for:
   whose own process died; the second holds every other paced wake. At each turn the pacing lets
   out the head of the first queue, except that while both hold wakes the turn after three
   first-queue wakes in a row goes to the second, which so keeps one turn in four. No two wakes go
-  out in one turn, so the queues change the order of a wave and never its rate. The daemon's line
-  `supervise: wake ran` names the `queue` each paced wake came from (`message` or `other`) and the
-  turns it waited (`turnsWaited`), and is a warning with `lateForMessage` for a message wake let
-  out more than 45 minutes after the message that marked it. The arithmetic behind the defaults: 8
+  out in one turn, so the queues change the order of a wave and never its rate. A launch that
+  begins to wait writes `supervise: this launch waits for its turn in the wake pacing`, with its
+  queue, the turns ahead of it, its due moment and both queues' lengths. The daemon's line
+  `supervise: wake ran` names the `queue` each paced wake came from (`message` or `other`), the
+  turns it waited (`turnsWaited`), the due moment it was given at its join (`dueAtJoin`), how much
+  later than that its work started (`laterThanDue`, read as the work starts rather than at the
+  pacing's let-out, and negative for a launch an operator ran before its turn), and the wakes that
+  went ahead of it (`passedBy`) or left ahead of it (`leftAhead`) meanwhile. A `catch-up` names the
+  same fields, its work starting when the outbox publishes it. The line is a warning with
+  `lateForMessage` for a message wake let out more than 45 minutes after the message that marked
+  it. The arithmetic behind the defaults: 8
   a minute with a burst of 1 holds any
   minute to 9 paced wakes, which at the mean is 5.2M tokens, split over the two Anthropic
   organizations one gateway key reaches, against an acceptance bar of 8M an organization a minute.
@@ -1954,21 +1966,28 @@ Closing the terminal leaves the project without one, and the daemon logs
   `none` ([The project's repositories](#the-projects-repositories)).
 
   The `wakes waiting` line appears only while the daemon's pacing is holding a wake
-  (`worker_wakes_per_minute`, above): how many wait, and each by claim token with the kind of wake
-  it is — `launch`, a role process about to start; `plugin-refresh`, the relaunch of a session
-  whose plugin speaks an earlier daemon contract, which the daemon replaces at that one wake and
-  asks nothing of first; `catch-up`, the notice a start writes to an
-  architect that is already running — and the pacing's estimate, at the read, of the moment it
-  lets that wake out, by its place in the queues (`wakes waiting: 2 —
+  (`worker_wakes_per_minute`, above): how many wait, and
+  each by claim token with the kind of wake it is — `launch`, a role process about to start;
+  `plugin-refresh`, the relaunch of a session whose plugin speaks an earlier daemon contract, which
+  the daemon replaces at that one wake and asks nothing of first; `catch-up`, the notice a start
+  writes to an architect that is already running — and the
+  pacing's estimate, at the read, of the moment it lets that wake out, by its place in the queues
+  (`wakes waiting: 2 —
   legion-widgets-widgets-12-implementer launch due 2026-10-03T09:13:08Z; …`). A waiting wake
   holds a place and no moment of its own. A change to the queues or to the pace can move that
   moment earlier or later, so two reads can name two moments: for example, a wake ahead of it in
   its own queue that leaves moves it earlier, and a wake that joins and is let out ahead of it
   moves it later.
-  Nothing waits outside a restart, a re-admission or a stale-plugin wave, which is why an
+  Nothing else waits outside a restart, a re-admission or a stale-plugin wave, which is why an
   ordinary read has no such line.
-  It is what says whether a wave is still going out, and the latest `due` on it is the pacing's
-  estimate of when the last of that wave goes.
+  It is what says whether a wave is still going out, and the latest `due` of its paced wakes is
+  the pacing's estimate of when the last of that wave goes.
+  A launch the daemon holds out of the pacing because its claim's launches failed
+  `launch_failure_limit` times within the hour is not on the line: it holds no place and takes no
+  turn. Its claim's `wake` in `legion state --json` names it as `launch-held`, with `dueAt` the
+  moment the oldest of those failures is an hour old, when the daemon launches the claim again; a
+  retry by a person or the controller (`legion claims retry`), or a person's re-admission of the
+  issue, launches the claim sooner.
 
   The plain line does not say how much of a stale-plugin wave is still to come, and the JSON body
   does: `legion state --json | jq .claimsToRefresh` is how many sessions the lane still has to
@@ -2067,7 +2086,9 @@ Closing the terminal leaves the project without one, and the daemon logs
   `wakesWaiting` (each wake the pacing holds until its turn, in claim order: `claim`, `issue`,
   `role`, `kind` and `dueAt`, the pacing's estimate, at the read, of the moment it lets the wake
   out, which a later read can name earlier or later; an array, never null, and empty at every
-  moment outside a wave),
+  moment outside a wave; a launch held out of the pacing for its claim's failed launches is not
+  in it, and its claim's `wake` names it as `launch-held`, with `dueAt` the moment that hold
+  ends),
   `repositories` (`live`, one entry for each repository the project's live records name, sorted:
   its `repo`, as the records keep it; `servedAs`, the other name of its `repository_renames` pair
   where the daemon calls GitHub under that one; `apps` — `{"implement": bool, "review": bool}`,
