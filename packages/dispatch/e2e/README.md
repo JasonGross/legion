@@ -835,6 +835,9 @@ one drag row, which drags a row of the priorities table by its grip and reads th
 The events the engine fires for a socket the server closes right after the handshake, where
 an `error` before the `close` would hide the close code the page stops on: `live-socket`'s
 retired-build row, whose socket Dispatch closes with 4002 as it opens.
+The CSP report the engine sends for a script from an origin the report-only policy does not
+allow: `csp`'s delivery row, which adds such a script element to the page and reads the
+server's count of the report the engine sends to the policy's `report-uri`.
 CSS custom highlight inheritance (`::highlight()`): `search`'s highlight-paint row checks that
 `dispatch-search` paints its light and dark background on text inside a document.
 The view chooser's rows in `issue-page-d`, each closing its menu with the focus on the control
@@ -973,6 +976,9 @@ The Inbox's reading view (INFRA-5200): `table-controls-interactions` covers Clea
 HTML drag and drop, where Firefox starts no drag whose `dragstart` carries no data, so the
 grip writes the id it moves into the drag: `priorities`' one drag row, which drags a row of the
 priorities table by its grip and reads the order back.
+The CSP report the engine sends for a script from an origin the report-only policy does not
+allow: `csp`'s delivery row, which adds such a script element to the page and reads the
+server's count of the report the engine sends to the policy's `report-uri`.
 CSS custom highlight inheritance (`::highlight()`), which Firefox does not inherit from `:root`
 to descendants: `search`'s highlight-paint row checks that `dispatch-search` paints its light
 and dark background on text inside a document.
