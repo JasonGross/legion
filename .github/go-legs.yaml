@@ -432,6 +432,7 @@ packages/envoy:
       - internal/stacktest
       - internal/redact
       - natsgrant
+      - cmd/dispatch-grant
       - envoybus
       - awsbody
       - internal/oauthrefusal
