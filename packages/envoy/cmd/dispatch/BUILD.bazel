@@ -354,6 +354,7 @@ go_test(
         "storedorder_test.go",
         "stream_check_test.go",
         "stream_owner_multiprocess_test.go",
+        "stream_presence_loss_test.go",
         "stream_presence_test.go",
         "stream_replicas_test.go",
         "subcommand_schema_test.go",

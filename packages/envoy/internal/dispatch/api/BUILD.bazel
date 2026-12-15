@@ -925,6 +925,7 @@ go_test(
         "agent_state_test.go",
         "agent_states_test.go",
         "agent_stream_history_test.go",
+        "agent_stream_replay_bound_test.go",
         "agent_tokens_p0_test.go",
         "agent_tokens_test.go",
         "agents_known_test.go",
