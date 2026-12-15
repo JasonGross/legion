@@ -80,7 +80,7 @@ Eight Go families, each one a restore step of ci.yaml's run names, keyed on the 
 architecture and on the Go version the family's own module installs (go-envoy-infra on the hash
 of its module files too, for the reason its job gives): go-notices (lint's notices step),
 go-daemon (typecheck, text-checks, daemon-go, step-models-chain and pi-legion), go-envoy
-(envoy-go-build and its readme-guard job, listener-server-change, envoy-e2e-local, envoy-session-stall
+(envoy-go-build and its readme-guard job, envoy-e2e-local, envoy-session-stall
 and envoy-refill, the embedder and ask-card jobs of .github/workflows/dispatch-browser.yaml,
 the re-record job of .github/workflows/dispatch-browser-nightly.yaml, and ci-caches.yaml's
 envoy, envoy-darwin-vet and envoy-linux-vet jobs), go-envoy-test
@@ -272,9 +272,9 @@ the browser lane's embedder and ask-card, the nightly browser re-record and ci-c
 darwin and linux vets restore it on ubuntu-24.04.
 
 The envoy job builds the three binaries envoy-e2e-local's scripts/e2e-local.sh and
-envoy-session-stall's test/envoy-stack.ts build, and whose packages listener-server-change compiles
-too: the listener, the in-process NATS server's natsd and fixturebuckets, which provisions that
-server with the buckets a listener copies. An -o ending in a separator names a directory, as
+envoy-session-stall's test/envoy-stack.ts build: the listener, the in-process NATS server's natsd
+and fixturebuckets, which provisions that server with the buckets a listener copies. An -o ending
+in a separator names a directory, as
 envoy-stack.ts's build does, so the three main packages build in one command.
 
 On x64, envoy-go-build also reads this family for its paired architecture-check and spec-check build (.github/ci-notes/ci-job-envoy-go-build.md#one-build-for-the-paired-dispatch-checks).
@@ -342,14 +342,14 @@ fill's build and needed the module cache made writable first.
 
 go-envoy-race holds the race build of every package of the envoy race jobs (`envoy-go-race`,
 `envoy-go-race-api` and `envoy-go-race-docs`), the modules they need, and the plain build of the
-connection sizing program each of those jobs' pg-connection-ceiling.sh step runs
+connection sizing program the Postgres-backed legs' pg-connection-ceiling.sh steps run
 (`go run ./internal/dispatch/store/cmd/connections`). The envoy-race job fills it on
 ubuntu-24.04-arm, the runner of all three jobs, on every push to main, as the other families are
 filled; every leg of the three jobs restores it.
 
 `envoy-go-race-docs` keeps its native `go test -race` run and reads this entry's race objects and modules.
 The other race lanes use Bazel under `--config=race`, whose objects Bazel's caches hold.
-Every leg's native sizing step also reads the sizing program's objects and modules.
+Each Postgres-backed leg's native sizing step also reads the sizing program's objects and modules.
 The `forced-order` unit of `envoy-go-race`
 (`forced_order_test`, `forced_order_linked_test`, `forced_order_v2_15_3_test` and
 `forced_order_v2_10_29_test`) reads the race standard library, reusable objects from the fill's
