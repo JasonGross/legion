@@ -966,8 +966,8 @@ A part of such a target whose own tests use no service gives an empty list, `tag
 A test whose target starts its servers itself is eligible for reuse on the terms of every other test: its target names them in `services` (`bazel/go/services.bzl`), its action starts them from the pinned binaries in its runfiles and stops them, and it runs under linux-sandbox with `block-network` ([The sandbox](#the-sandbox)), so it reaches no server and no address outside its declared inputs.
 Such a target reads no job's server: one that names `job_services` keeps `external` (`bazel/go/defs.bzl#service_test_tags`), and so does one tagged `no-sandbox` or `requires-network`.
 Neither a test's duration nor a comparison of its own results is a condition of its eligibility.
-The daily run with no cache on `main` runs every target and fails naming each one whose result differs from the cached one: it watches the whole set, and no target waits on a comparison of its own results.
-No test of a server drops `external` before that daily run has run once on `main`; after it, a target moves by naming its `services` and deleting its `no-sandbox` and `requires-network` tags.
+A daily uncached comparison is being added in its own pull request; it will run every target and name each result that differs from the cached one.
+A server test drops `external` as soon as its target starts its own servers inside its action and reads nothing else, by naming its `services` and deleting its `no-sandbox` and `requires-network` tags.
 `no-sandbox` alone exempts no test for good: a test that reads files outside its runfiles declares them instead, and only a test whose purpose is to observe something outside the tree, a live service or the runner itself, keeps `external`.
 
 The additional service-input contract uses three variables, each `v1:sha256:<64 lowercase hex>`.
@@ -1014,6 +1014,7 @@ The URLs of the job's servers reach a test only through its macro, which adds th
 
 The BEP artifact retains reused logs but records their provenance in `test-results.jsonl`.
 Only results with neither `cachedLocally` nor `executionInfo.cachedRemotely` become this run's Go execution events.
+A Go result is a `go_test`'s, or a `service_test`'s whose own `<name>_inner` is a `go_test`; the leg's `go-targets.txt` lists those labels, and a shell `service_test` is not among them.
 The CPU wrapper is not executed on a cache hit, and its old CPU evidence is not replayed.
 `docs/testing/which-tests-a-ci-job-ran.md` explains the distinction.
 A reused result keeps its undeclared outputs: on a local hit and on a disk-cache hit in a new output base, Bazel 8.9.0 lists `test.outputs/<file>` among the result's `testActionOutput` and writes it under the target's testlogs directory, so the pack targets' tarballs are under `test.outputs` whether the result ran or was reused.
