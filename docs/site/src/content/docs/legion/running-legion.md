@@ -236,13 +236,13 @@ attempts. Here is what those reads apply and what still needs a webhook or a sep
   A merge made before the current run remains excluded.
   An issue already done is not read, so its links reopen nothing.
 
-- **A merge, but not an unmerged close.** The task's start and handoff reads record GitHub's merge,
+- **A merge or an unmerged close.** The task's start and handoff reads record GitHub's merge,
   as do the merge-state ladder, the base's batch and the conflict confirm.
   They record GitHub's actual merged head, merge commit, base and merge time, even when the record
   holds an older head or a whole GraphQL answer reports a merge after an open REST answer.
   A merged answer ends that reader without a head follow, mergeability fact or review read.
   The merge-queue read and the read of linked pull requests also record merges.
-  The task's start and handoff reads still apply no close without merging; that close needs its webhook.
+  The task's start and handoff reads apply a close without merging as its webhook would.
   A merge into a non-default branch that the daemon records as the head of another Legion
   issue's pull request in the same project and repository closes nothing and tells the
   architect above a child, or the root's own architect, `pr-merged-into-base`. A merge into
@@ -292,6 +292,40 @@ merged, or when the open pull request's head is not the completion's commit.
 For a next change after a retained merge, with no own pull request and only an external record corrected,
 the remedy is [independent recorded results](/legion/legion/concepts/#a-next-change-without-a-pull-request).
 The implementer sends the architect the exact record, version and evidence, then stops without an empty pull request or completion claim.
+
+The start's read of each open pull request the record holds logs what it recovered. A record owes
+the start a read where it holds no merge answer the merge-state readers stop at (`unknown`,
+`mergeable` null, an incomplete `blocked`, none read, or one read before its base moved), or where
+a check result of its head would owe a read of GitHub's merge state: its review round waits on
+GitHub's answer or an approval ends it, a technical review stands at a confirmed conflict, or a
+check result decides a conflict again. The reads those owe are held in memory, so a restart ends
+them. A record whose debt cannot be worked out counts as owed too, and the start logs the error.
+Where a record comes to hold no merge answer the readers stop at only after the listing, as a push
+onto its base or a head move the stream applies meanwhile leaves it, its `mergeable` is left out,
+since that event owes a read of it; its other facts are compared, since no such event brings a
+review, and it counts as owed where none of them differs. Where a record owes none and GitHub
+answers a fact it did not hold, the start logs one
+`recovered_by_boot_read` line: the repository (`repo`), the number (`pullRequest`), the issue
+(`issue`), the facts that differed (`fields`: `state`, `head`, `base`, `mergeable`, `review`), each
+as an object of what the record held (`recorded`) and what GitHub answered (`read`), the record's
+`head_updated_at` and `state_read_at`, and GitHub's `updated_at`; the delivery that never came lies
+between them. A `mergeable` read as `UNKNOWN` is GitHub's null for the head and base the record
+held a computed answer for: GitHub recomputes whether a head merges after a push onto its base,
+and answers the first request after that push with null. A merge state GitHub recomputed as checks
+concluded is no such fact: no webhook carries it, and the daemon reads it only where a fact owes
+the read. Once the start's reads end, it logs one `boot_read_summary` line with the open pull
+requests it listed (`listed`), those it read (`read`), those whose read failed or that a rate limit
+left unread (`failed`), those of `read` whose record owed the start a read (`owed`), and those it
+recovered a fact of (`recovered`). A read that finds a merge or a close and then fails to apply it
+counts in `failed` alone, and logs none of its facts; a failed apply of a head it follows, of the
+mergeability or of a review is logged as a warning, and the read's facts are still logged. A read
+whose reviews it could not read (GitHub's list of them failed, a review in it could not be judged,
+or whether that review was applied already could not be read) counts in `failed` too, beside
+`read`: a review it would have recovered goes unseen. A read the daemon's stop cuts short counts
+in none of them, nor does one of a pull request the record holds closed by the time it is read. So
+a start whose `read` falls short of `listed` read only part of the record and proves nothing, and a
+stretch of starts shows that the start read recovers nothing only where both `recovered` and
+`failed` stay 0.
 
 The daemon also logs a rate reading: one `github_rate_reading` line for each installation GitHub
 lists for each App the daemon holds a key for (`GET /app/installations`), whichever owners the
