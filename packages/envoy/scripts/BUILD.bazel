@@ -646,7 +646,6 @@ harness_test(
         "//packages/envoy/internal/testnats:all_files",
     ],
     deadline = 900,
-    env_inherit = ["LEGION_E2E_PG_DSN"],
     tags = [
         "no-sandbox",
         "requires-network",
@@ -675,7 +674,6 @@ harness_test(
         "//packages/envoy/internal/testnats:all_files",
     ],
     deadline = 900,
-    env_inherit = ["LEGION_E2E_PG_DSN"],
     tags = [
         "no-sandbox",
         "requires-network",
