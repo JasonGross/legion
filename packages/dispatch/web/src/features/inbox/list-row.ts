@@ -220,12 +220,36 @@ export function threadKind(thread: MyReplyRow): InboxThreadKind {
   return thread.kind === "agent" ? "agent" : "reply";
 }
 
+/** One owner object for each issue and document a row names, by value: a read that answers
+ *  again, or a row moved by one added or removed above it, names the same issue in a new object,
+ *  and a reply drawn again only when its props change (`AskThread`'s `AskReply`) must still see
+ *  one owner, or a long thread is drawn whole at each read. */
+const owners = new Map<string, OpenAskOwner>();
+
 /** The issue or project document a thread belongs to, or null for an Agent row, which belongs
  *  to neither: its thread is a message the reader sent a session. */
 export function threadOwner(thread: MyReplyRow): OpenAskOwner | null {
   if (thread.kind === "agent") return null;
-  if (thread.issue !== undefined) return { issue: thread.issue };
-  return thread.document === undefined ? null : { document: thread.document };
+  const { document, issue } = thread;
+  if (issue !== undefined) return keptOwner(`issue ${JSON.stringify(issue)}`, { issue });
+  if (document === undefined) return null;
+  return keptOwner(`document ${JSON.stringify(document)}`, { document });
+}
+
+/** The project document a thread's row names, the one object for its value (`threadOwner`), or
+ *  undefined where the row names none. */
+export function threadDocument(thread: MyReplyRow): MyReplyRow["document"] {
+  const { document } = thread;
+  if (document === undefined) return undefined;
+  const owner = keptOwner(`document ${JSON.stringify(document)}`, { document });
+  return "document" in owner ? owner.document : document;
+}
+
+function keptOwner(key: string, owner: OpenAskOwner): OpenAskOwner {
+  const kept = owners.get(key);
+  if (kept !== undefined) return kept;
+  owners.set(key, owner);
+  return owner;
 }
 
 /**
