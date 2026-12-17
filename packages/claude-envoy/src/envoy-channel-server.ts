@@ -1410,7 +1410,12 @@ export function createChannelDelivery(input: {
     status(content) {
       return queued(async () => {
         if (input.stopping?.() === true) return
-        await input.notifier.notification({ content, status: true })
+        // A Legion pane's bridge has no status path, so the line goes there as a notice does.
+        if (input.notifier.card !== undefined) {
+          await input.notifier.card({ content, status: true })
+        } else {
+          await input.notifier.notification({ content, status: true })
+        }
       })
     },
     inbox() {
