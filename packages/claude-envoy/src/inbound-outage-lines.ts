@@ -1,7 +1,5 @@
 import type { InboundOutageKind } from "@legion/envoy-client/inbound-outage"
 
-/** The stderr line of an outage of one kind, with the failure's message, and what the session is
- *  told of it, as the line of a notice that could not be shown names it. */
 interface OutageLines {
   readonly line: (why: string) => string
   readonly told: string
@@ -16,7 +14,6 @@ interface OutageLines {
   readonly wakes: boolean
 }
 
-/** The stderr line of an outage that leaves the session nothing. */
 const RECEIVES_NOTHING: OutageLines = {
   line: (why) =>
     `envoy-channel: this session receives nothing (${why}); registering again every heartbeat\n`,
@@ -24,11 +21,6 @@ const RECEIVES_NOTHING: OutageLines = {
   wakes: false,
 }
 
-/**
- * What the server's stderr says of an outage the outage report told (`inboundUnavailable`), by its
- * kind (`InboundOutageKind`, which says what each kind means for what reaches the session). The
- * session's notice card beside it is `inboundUnavailableNoticeText`.
- */
 export const INBOUND_UNAVAILABLE_LINES: Record<InboundOutageKind, OutageLines> = {
   unrecorded: {
     line: (why) =>
@@ -48,7 +40,6 @@ export const INBOUND_UNAVAILABLE_LINES: Record<InboundOutageKind, OutageLines> =
   no_relay: RECEIVES_NOTHING,
 }
 
-/** The stderr line of an outage of one kind that ended, and what the session is told of it. */
 interface RestoredLines {
   readonly line: string
   readonly told: string
@@ -56,18 +47,12 @@ interface RestoredLines {
   readonly wakes: boolean
 }
 
-/** The stderr line of a session that receives again after it received nothing. */
 const RECEIVES_AGAIN: RestoredLines = {
   line: "envoy-channel: this session receives again: a registration was accepted\n",
   told: "that it receives again",
   wakes: false,
 }
 
-/**
- * What the server's stderr says once a registration is accepted after a told outage, by the kind
- * of that outage (`InboundOutageKind`). The session's notice card beside it is
- * `inboundRestoredNoticeText`.
- */
 export const INBOUND_RESTORED_LINES: Record<InboundOutageKind, RestoredLines> = {
   unrecorded: {
     line: "envoy-channel: the listener recorded a registration of this session\n",

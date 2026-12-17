@@ -1,10 +1,6 @@
 import { expect, test } from "bun:test"
 import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "../src/inbound-outage-lines"
 
-// Each kind of outage is written to stderr in words of its own, and a refusal and a lost relay
-// subject in the same words: the session receives nothing, then receives again. A kind the table
-// lacks fails here. Only the GitHub kind wakes an idle session: its messages may be lost, where
-// every other kind's wait in the stream until a registration is accepted.
 test("each kind of outage is written to stderr in exactly its own words", () => {
   const unavailable = Object.fromEntries(
     Object.entries(INBOUND_UNAVAILABLE_LINES).map(([kind, lines]) => [

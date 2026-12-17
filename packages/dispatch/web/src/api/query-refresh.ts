@@ -6,6 +6,7 @@ import {
   type QueryKey,
 } from "@tanstack/react-query";
 
+import { queryScreenState } from "../features/shell/useQueriesOnScreen";
 import { ApiError } from "./client";
 import { heldAfterSearchTimeout } from "./query-client";
 
@@ -13,6 +14,12 @@ import { heldAfterSearchTimeout } from "./query-client";
  *  by events. */
 export function isLiveQuery(query: Pick<Query, "meta">): boolean {
   return query.meta?.live === true;
+}
+
+/** Whether a query reads GitHub (`meta.github`, `GITHUB` in `api/queries.ts`): no Dispatch event
+ *  changes its answer, so the whole-cache refresh passes it by. */
+export function isGitHubQuery(query: Pick<Query, "meta">): boolean {
+  return query.meta?.github === true;
 }
 
 /** Whether a query's last answer was a 404: the record it reads does not exist. A refresh that
@@ -44,7 +51,11 @@ export function answeredNotFound(query: Pick<Query, "state">): boolean {
  *
  * When a fetch takes longer than the interval, the in-flight rule wins: the next fetch starts when
  * it settles. A refresh is owed from the moment it is asked for, and any fetch that begins later -
- * one this scheduler starts, a mount's, a mutation's - pays it. The live-owned queries
+ * one this scheduler starts, a mount's, a mutation's - pays it, except for a read of an infinite
+ * query's next or previous page (`fetchNextPage`, TanStack's `fetchMore`). That read does not
+ * refresh pages already held. A new comment thread can precede the cursor while the Conversation
+ * walks its pages (`features/conversation/conversation-comments.ts`), so only a fetch from the
+ * first page can read it. The live-owned queries
  * (`meta.live`, `api/live-socket.ts`) are never touched: their subscription keeps them current.
  */
 
@@ -97,6 +108,16 @@ interface SchedulerState {
 
 const schedulers = new WeakMap<QueryClient, SchedulerState>();
 
+/** Whether an event's refresh of `query` is still owed (`owe`) or waits on the fetch it has out
+ *  (a deferred check): its data may then be older than an event already asked for, though no
+ *  stale mark says so, since a fetch begun before the event clears that mark when it lands. */
+export function owesRefresh(queryClient: QueryClient, query: Pick<Query, "queryHash">): boolean {
+  const state = schedulers.get(queryClient);
+  return (
+    state !== undefined && (state.owed.has(query.queryHash) || state.deferred.has(query.queryHash))
+  );
+}
+
 function schedulerFor(queryClient: QueryClient): SchedulerState {
   const existing = schedulers.get(queryClient);
   if (existing !== undefined) {
@@ -129,7 +150,10 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
     }
     const action = change.action;
     if (action.type === "fetch") {
-      state.started.set(hash, Date.now());
+      // A next or previous page's read starts no fetch of the pages the query holds.
+      if (action.meta?.fetchMore === undefined) {
+        state.started.set(hash, Date.now());
+      }
       return;
     }
     if (action.type === "error") {
@@ -338,8 +362,9 @@ function driveAfter(
 
 /**
  * Refreshes the queries `targets` reach, or, with no targets, every query the app holds but the
- * live-owned ones (the whole-cache refresh after a gap in the feed, or an event this build cannot
- * read), through the rules above.
+ * live-owned ones and GitHub reads (the whole-cache refresh after an incomplete replay), through
+ * the rules above. The queries a component reports on screen (`queryScreenState`) come first, then
+ * the rest, each part in the order it was reached.
  */
 export function refreshQueries(queryClient: QueryClient, targets?: readonly RefreshTarget[]): void {
   const state = schedulerFor(queryClient);
@@ -350,6 +375,12 @@ export function refreshQueries(queryClient: QueryClient, targets?: readonly Refr
   const reached = new Map<Query, true | RefreshCheck[]>();
   if (targets === undefined) {
     for (const query of cache.getAll()) {
+      // No Dispatch event changes GitHub's answer. Explicit refreshes, window focus and each
+      // GitHub query's own interval while the page is shown read it, rather than every incomplete
+      // replay.
+      if (isGitHubQuery(query)) {
+        continue;
+      }
       reached.set(query, true);
     }
   } else {
@@ -391,6 +422,13 @@ export function refreshQueries(queryClient: QueryClient, targets?: readonly Refr
     }
     accepted.push(query);
   }
+  // A refresh's reads may be sent a few at a time, in the order it owes them: what the reader sees
+  // goes first. The sort is stable, so each part keeps its order.
+  accepted.sort(
+    (first, second) =>
+      Number(queryScreenState(queryClient, second.queryHash) === "on") -
+      Number(queryScreenState(queryClient, first.queryHash) === "on")
+  );
   for (const query of accepted) {
     owe(state, query, requestedAt);
     drive(state, queryClient, query.queryHash);
