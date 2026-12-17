@@ -2504,7 +2504,7 @@ func (a *Attributor) headAttribution(ctx context.Context, logger *slog.Logger, d
 		ownHead:  headInOwnRepository(facts.Repo, headRepo),
 		complete: headRepo != "",
 	}
-	inputs := a.attributionInputsFrom(facts)
+	inputs := attributionInputsFrom(facts)
 	candidates, err := a.resolveAttributionCandidates(ctx, db, facts.Repo, facts.URL, inputs)
 	var picked, passed *attributionCandidate
 	held := -1
