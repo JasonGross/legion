@@ -56,15 +56,15 @@ There are no workflow-level path filters: every change starts the workflow and t
 A draft pull request runs `gate`, which cancels its older heads' runs and decides `draft`, and skips `targets` and its dependent test jobs; `ci-ok` posts `ci-ok (not tested: a draft)`, so no draft leaves a check named `ci-ok`.
 A pull request that is not a draft runs `gate`, `targets` and `pr-title` on each push, and its test jobs only where [the gate](#the-pull-request-gate) lets them: an approving review stands and the merge window does not hold it.
 An edit of a pull request's title or body is checked by pr-title.yaml without rerunning CI.
-There is no push trigger because the merge queue tests the tree it merges.
+The push trigger names the merge bot's branches alone (below): the merge queue or the bot's staging tests a tree before it merges, so a push to main starts no run.
 The bypass checker dispatches main with `migration-base` when a push's head has no passing merge-group verdict, ends no passing train group's landing, and is not the squash commit of a pull request whose head carries the merge bot's passing `merge-bot` check (`.github/scripts/main-bypass-check.sh`).
 The daily schedule tests main's tip, including tests no recent change reached, and runs the daily cache comparison.
 A schedule uses `ci-schedule-<run id>` as its concurrency group so it cannot replace a pending bypass dispatch at the same commit.
 
 An off-main dispatch must name a work job or `two-builds-previous`, unless it is an authorized train.
-The merge bot's CI is ci.yaml's push trigger, which names its branches `automation/merge-bot/**` alone: a staging's `automation/merge-bot/<UUIDv7>/<n>`, and the branch a final tree no staging tested is pushed to.
+The merge bot's CI is ci.yaml's push trigger, which names its branches `automation/merge-bot/**` alone: each staging's `automation/merge-bot/<UUIDv7>/<n>`.
 ci-route.sh routes such a push as `group` and refuses a push of any other branch; the bot binds the push run on its own branch, so it starts and cancels no run.
-The run is a merge group of the bot's: `private-names` runs on its first attempt, ci-ok refuses its re-run attempts, its legs check the merged registry range, pr-title does not run, and its concurrency group is its own, never cancelled.
+The run follows the group route's rules: `private-names` runs on its first attempt, ci-ok refuses its re-run attempts, its legs check the merged registry range, pr-title does not run, and its concurrency group is its own, never cancelled.
 The queue's own merge group on `gh-readonly-queue/main/` still arrives as a `merge_group` event and routes as before.
 `gh workflow run ci.yaml --ref <branch> -f job=test-x86_64 -f fresh=true` runs that complete class with `--nocache_test_results`.
 This changes test-cache reuse, not selection or route.

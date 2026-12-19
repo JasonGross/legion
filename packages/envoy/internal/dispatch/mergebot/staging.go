@@ -77,10 +77,8 @@ func (b *Bot) stageStep(ctx context.Context, repo string) {
 	if err := b.finishStagings(ctx, repo); err != nil {
 		b.log().Warn("dispatch: merge bot: finish staging", "repo", repo, "error", err)
 	}
-	// In land and drain the bot is the queue's one writer, landing in flight or not; in stage the
-	// roles still enter the queue.
-	if finishesLanding(b.Modes.Of(repo)) {
-		b.sweepQueue(ctx, repo)
+	if mode := b.Modes.Of(repo); mode == ModeDrain || mode == ModeLand && b.landingAllowed(repo) {
+		b.sweepUnmergedChecks(ctx, repo)
 	}
 	cache := causeCache{}
 	budget := outcomeState{budget: outcomeReadBudget{left: OutcomeReadsPerStep}}
@@ -118,11 +116,22 @@ func (b *Bot) stageStep(ctx context.Context, repo string) {
 }
 
 func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeState) (bool, error) {
-	if b.Modes.Of(repo) == ModeDrain {
+	mode := b.Modes.Of(repo)
+	if mode == ModeDrain {
 		return false, nil
 	}
+	// Land lands only a staging it started itself (endMode), so it starts none from a half of
+	// another mode's split, cut at that mode's group size: the half's members are candidates of the
+	// group again.
+	if mode == ModeLand {
+		if err := b.Stagings.SettleStageEraHalves(ctx, repo); err != nil {
+			return false, err
+		}
+	}
 	group, ok, err := b.Store.LastGroup(ctx, repo)
-	if err != nil || !ok {
+	// A group another mode recorded is built at that mode's size and, from stage, holds stacks
+	// whatever their route: the window's next pass records this mode's group.
+	if err != nil || !ok || group.Mode != mode {
 		return false, err
 	}
 	inspect, fresh := b.stagingHalfPullReaders(repo, budget)
@@ -196,7 +205,9 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 		if err != nil {
 			return false, err
 		}
-		if found && last.BaseSHA == group.BaseSHA && sameStagingMembers(last.Members, members) {
+		// Land tests again what another mode tested, and what passed in drain: it lands only a
+		// staging it started and that ended in land.
+		if found && (mode != ModeLand || last.StartedMode == ModeLand && last.EndedMode == ModeLand) && last.BaseSHA == group.BaseSHA && sameStagingMembers(last.Members, members) {
 			return false, nil
 		}
 		if _, err := b.Tokens.ContentsWriteToken(ctx, repo); err != nil {
@@ -207,7 +218,7 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 		if err != nil {
 			return false, err
 		}
-		staging := Staging{Repo: repo, ID: id, Group: group.ID, BaseSHA: group.BaseSHA, Members: members, StartedMode: b.Modes.Of(repo)}
+		staging := Staging{Repo: repo, ID: id, Group: group.ID, BaseSHA: group.BaseSHA, Members: members, StartedMode: mode}
 		if hasHalf {
 			staging.HalfOf = split.ID
 		}
@@ -254,6 +265,9 @@ func (b *Bot) stagingRequest(ctx context.Context, s Staging) (conflicts.StageReq
 func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, cache *causeCache) (bool, error) {
 	mode := b.Modes.Of(s.Repo)
 	if (finishesLanding(mode) || mode == ModeStage) && (s.Verdict == StagingPassed || s.Verdict == StagingLands) {
+		if mode == ModeLand && !b.landingAllowed(s.Repo) {
+			return false, nil
+		}
 		return b.landStaging(ctx, s)
 	}
 	moved, err := b.tryStagingTransition(ctx, s, dbNow, cache)
@@ -588,9 +602,12 @@ func withLayersAbove(s Staging, left []StagingLeft, run int64) []StagingLeft {
 	return left
 }
 
-// endMode is the mode s ends in: its repository's mode. Drain enters nothing new (spec "The
-// handover"), so a staging that ends in drain ends in drain and lands nothing, whatever mode it
-// started under; a landing already in flight is drained from the tail (Bot.drainLanding).
+// endMode is the mode s ends in: its repository's mode. A passed staging stays in flight to land
+// only when it ends in land and land started it (Store.EndStaging reads its stored start mode): a
+// staging that stage started was built at stage's group size, so it ends with no landing and its
+// members are staged again. Drain enters nothing new (spec "The handover"), so a staging that ends
+// in drain lands nothing, whatever mode it started under; a landing already in flight merges
+// nothing more and ends once no stack merge it asked for runs (landing.step).
 func (b *Bot) endMode(s Staging) string {
 	return b.Modes.Of(s.Repo)
 }
