@@ -121,7 +121,8 @@ const (
 	// not read open while the base's ruleset does not require Legion verification: closed, unknown,
 	// unread, not published, or published by a daemon older than the verdict.
 	LeftOutDesignGateNotOpen LeftOutReason = "design_gate_not_open"
-	// LeftOutBeyondSize is a ready pull request after the first Size ready ones: the group is full.
+	// LeftOutBeyondSize is a ready pull request whose unit does not go into the group: past its
+	// room under Size, or after a unit that closed the group.
 	LeftOutBeyondSize LeftOutReason = "beyond_size"
 	// LeftOutWaitsForLayer is a pull request stacked on a lower one, LeftOut.Behind, that the group
 	// does not hold.
@@ -269,6 +270,15 @@ const (
 	// end, when the window held it or its tree made it a draft again, or before its queue entry.
 	// The departure's Test names the fact that held it. It holds no head out of a later group.
 	LeftNotReady = "not_ready"
+	// LeftFailedAlone is a member of a group of one member, or a layer of a group of one stack's
+	// unit, whose run failed on readable evidence that is not complete and names no member alone:
+	// such a group cannot split, so the failure is its own. The departure's Test names the failed
+	// tests, and later groups leave the unit out while each of its layers keeps its departed head.
+	LeftFailedAlone = "failed_alone"
+	// LeftLayerBelow is a layer of a stack whose layer below left its staging, for any reason: a
+	// layer cannot stay in a group without the layer it stands on. The departure's Test names
+	// that layer as "#<number>". It holds no head out of a later group.
+	LeftLayerBelow = "layer_below_left"
 )
 
 // Reasons for a staging push.

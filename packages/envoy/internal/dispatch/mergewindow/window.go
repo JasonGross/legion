@@ -341,6 +341,31 @@ func trunkOf(p PullRequest, defaultBranch string) (string, bool) {
 	return "", false
 }
 
+// Trunk is where a pull request lands as the window reads its stack now: Known is whether its
+// trunk was read (trunkOf), Branch is that trunk, and Run is its landing run of pull request
+// numbers, bottom first and ending at the pull request itself, where its stack shows the run now
+// (stackRun), nil where it shows none. A pull request based on its trunk is a run of itself.
+type Trunk struct {
+	Known  bool
+	Branch string
+	Run    []int
+}
+
+// Trunks is each pull request of s's Trunk, by number, read as the window reads it, so a reader
+// outside the window takes a stack as the verdict and the rank do.
+func Trunks(s Snapshot) map[int]Trunk {
+	w := newWindow(s)
+	trunks := make(map[int]Trunk, len(w.prs))
+	for i, p := range w.prs {
+		t := Trunk{Known: w.trunkKnown[i], Branch: w.trunk[i]}
+		for _, layer := range w.stackRun(i) {
+			t.Run = append(t.Run, w.prs[layer].Number)
+		}
+		trunks[p.Number] = t
+	}
+	return trunks
+}
+
 // walk follows pull request i's chain down by base branch to its trunk (the default branch
 // where its trunk is unknown), and answers its layers bottom first, or nil where a step finds
 // no open pull request or the chain passes maxChain, with every layer the walk reached.
@@ -410,20 +435,30 @@ func (w *window) queued(i int) bool {
 	return queuedAndRead(w.prs[i])
 }
 
-// holder is whether pull request i holds lower ones: ready, and landing on the default branch.
+// holder is whether pull request i holds lower ones: ready, landing on the default branch, and,
+// for a layer of a stack, on a run its stack shows now (stackRun), as the merge bot takes it.
 func (w *window) holder(i int) bool {
-	return w.readiness[i].Ready && w.trunkKnown[i] && w.trunk[i] == w.s.DefaultBranch
+	return w.readiness[i].Ready && w.trunkKnown[i] && w.trunk[i] == w.s.DefaultBranch && !w.stackUnread(i)
+}
+
+// stackUnread is whether pull request i is a layer of a stack whose run its stack does not show
+// now: the merge bot leaves it out with its stack not read, so it holds nothing, and what it would
+// hold is not judged (unread).
+func (w *window) stackUnread(i int) bool {
+	return len(w.chain[i]) > 1 && w.stackRun(i) == nil
 }
 
 // unread is whether pull request i may hold lower ones but a fact that says so was not read:
-// its readiness names one, or it is ready on a trunk not read. A pull request with no queue place
-// and no approval evidence of its repository's mode (approvalEvidence: in review mode a standing
+// its readiness names one, it is ready on a trunk not read, or it is a ready layer on the default
+// branch whose stack shows no run now (stackUnread). A pull request with no queue place and no
+// approval evidence of its repository's mode (approvalEvidence: in review mode a standing
 // approval, in check mode a run of the approval check), neither of them unread, cannot be ready,
 // whatever else is unread.
 func (w *window) unread(i int) bool {
 	p := w.prs[i]
 	maybe := p.Queued || w.approvalEvidence(p) || QueuePlaceUnread(p)
-	return maybe && (w.readiness[i].Unread != "" || w.readiness[i].Ready && !w.trunkKnown[i])
+	return maybe && (w.readiness[i].Unread != "" ||
+		w.readiness[i].Ready && (!w.trunkKnown[i] || w.trunk[i] == w.s.DefaultBranch && w.stackUnread(i)))
 }
 
 // queueHolder is whether pull request i is an entry of the merge queue by a queue read that found

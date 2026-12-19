@@ -529,6 +529,15 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 	default:
 		halves := splitStaging(s.Members)
 		if len(halves) < 2 {
+			// A group of one member or one unit cannot split: on readable evidence that is not
+			// complete, with no member named alone, the failure is its own, as a batch of one's is.
+			if cause.Unknown == "" && !cause.Complete {
+				numbers := make([]int, len(s.Members))
+				for i, m := range s.Members {
+					numbers[i] = m.Number
+				}
+				return b.endStaging(ctx, s, push.N, push.Run, StagingLeaves, stagingLefts(s, numbers, LeftFailedAlone, push.Run, strings.Join(record.Tests, ", ")), nil)
+			}
 			reason := cause.Unknown
 			if reason == "" {
 				reason = "the failed targets do not identify a unique responsible member of this unit"
@@ -554,9 +563,29 @@ func stagingLefts(s Staging, numbers []int, reason string, run int64, test strin
 	return left
 }
 
-// endStaging ends s, expected at push n and run, with verdict, its departures and its halves.
+// endStaging ends s, expected at push n and run, with verdict, its departures and its halves. The
+// departures take each layer above a departed one with them (withLayersAbove).
 func (b *Bot) endStaging(ctx context.Context, s Staging, n int, run int64, verdict StagingVerdict, left []StagingLeft, halves [][]int) (bool, error) {
-	return stagingCAS(b.Stagings.EndStaging(ctx, s.Repo, s.ID, n, run, verdict, left, halves, b.endMode(s)))
+	return stagingCAS(b.Stagings.EndStaging(ctx, s.Repo, s.ID, n, run, verdict, withLayersAbove(s, left, run), halves, b.endMode(s)))
+}
+
+// withLayersAbove is left with a departure for each member of s whose layer below departs and
+// that does not depart itself, on up the stack: a layer cannot stay in a group without the layer
+// it stands on, and its issue is told why. Members are in group order, each unit bottom first, so
+// one pass reaches every layer above. Each such departure names its layer below as "#<number>"
+// (LeftLayerBelow) and keeps no head out of a later group.
+func withLayersAbove(s Staging, left []StagingLeft, run int64) []StagingLeft {
+	departed := make(map[int]bool, len(left))
+	for _, l := range left {
+		departed[l.Number] = true
+	}
+	for _, m := range s.Members {
+		if m.Lower != 0 && departed[m.Lower] && !departed[m.Number] {
+			left = append(left, stagingLeft(s, m, LeftLayerBelow, run, fmt.Sprintf("#%d", m.Lower)))
+			departed[m.Number] = true
+		}
+	}
+	return left
 }
 
 // endMode is the mode s ends in: its repository's mode. Drain enters nothing new (spec "The
