@@ -39,6 +39,9 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   merge. A staging that passes in drain ends with its passing verdict and lands nothing, whatever
   mode it started under, recorded as ended in `drain`. Drain records no group and starts no
   staging. A repository is drained when the two in-flight reads below show nothing unfinished.
+  A repository in `stage`, `drain` or `land` mode refuses startup where the GitHub App's private
+  key is missing, naming the repository and its mode: the merge window, which runs the bot, needs
+  the key. In `off` or `print` mode the process starts without it, the merge window off.
 - `DISPATCH_MERGE_BOT_GROUP_SIZES` accepts `owner/name=N` for each enabled repository.
   N is a whole number from 1 through 2147483647, both included; stage, drain and land require N
   at most 43, so a stack's unit, which takes a group to N plus half of N, fits the staging
@@ -63,6 +66,25 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
 - `DISPATCH_MERGE_BOT_RETRY_RECORD` is off unless explicitly set to `on`.
   Off reads no flaky-test confirmation and admits no flaky-test retry. The row describes its activation
   prerequisite and the refusal for an invalid value.
+- `DISPATCH_BROKER_URL`, `DISPATCH_BROKER_PROXY_URL` and `DISPATCH_BROKER_CA_FILE` name the secrets
+  broker the bot writes to GitHub through, its airlock proxy and the proxy's authority, all three
+  or none. Dispatch trades its purpose account's identity token for a session the broker serves as
+  `dispatch-writer`, and takes each write's token from a profile of App 5341240: a staging push and
+  the forward-merge fetch take `GITHUB_MERGE_BOT_STAGE`, the `merge-bot` check
+  `GITHUB_DISPATCH_CHECKS`, and a squash merge or a stack merge `GITHUB_MERGE_BOT_LAND`. A staging
+  push or a merge whose unit has a member that changes a file under `.github/workflows/` takes the
+  `_WORKFLOWS` profile of the same write, read from the members' changed files. So does one whose
+  member's list GitHub cut short or answered for another head: no read decides those. A read of a
+  change list that fails holds the write until a later step reads it. A ref delete takes
+  `GITHUB_MERGE_BOT_STAGE`: GitHub needs no workflows permission to delete a ref. Each call and
+  push carries the grant's placeholder through the proxy, which swaps in the token, and the bot
+  reads the push runs and `merge-bot` runs of App 5341240 as its own. While a repository is in
+  stage, drain or land mode, startup asks for each of the broker's profiles and reads each such
+  repository through each, one repository at a time, logs `merge bot profile served` or `merge
+  bot profile refused` for each repository and profile, and refuses to start when a profile a
+  repository's mode needs failed for that repository, or when no broker is configured: stage
+  needs the two `GITHUB_MERGE_BOT_STAGE` profiles, drain and land those, the two
+  `GITHUB_MERGE_BOT_LAND` profiles and `GITHUB_DISPATCH_CHECKS`. Off and print need no broker.
 
 A repository leaves `land` through `drain`: move it to `drain`, wait until it is drained, then move
 it on to `off` or `print`. Off and print run no landing step, so a landing left in flight there
@@ -424,8 +446,10 @@ under the merge-window lease. It waits for a window evaluation that matches the 
 input, then takes the staging's units in their staged order, a stack's layers bottom first. For
 each unit not merged yet it:
 
-1. Reads each of the unit's pull requests from GitHub. Each must be open, unmerged, at its tested
-   head and on its base: the default branch, or the branch of the layer below it.
+1. Reads the changed files of each of the unit's pull requests, which choose the merge's profile,
+   then reads each pull request from GitHub. Each must be open, unmerged, at its tested head and on
+   its base: the default branch, or the branch of the layer below it. A change list that cannot be
+   read makes the landing wait for the next step.
 2. Rereads readiness, with linked issue acceptance, `before_merge` results and the design gate, for
    the unit and for every member after it, so no merge lands part of a group whose rest cannot
    follow. A person's order that cannot be read makes the landing wait for the next step.
@@ -437,10 +461,11 @@ each unit not merged yet it:
    unit it starts runs from here to its merge, or to the reset of its `merge-bot` success, on a
    context of its own bounded at 30 seconds, so the end of the lease cannot leave a success
    standing on a head that did not merge.
-5. Mints the merge's Contents: write token, then journals the unit, one row with each of its
-   layers and the commit it read, then posts the `merge-bot` check as success on each of the
-   unit's heads, and records the post on the row. No token mint stands between the post and the
-   merge.
+5. Takes the merge's grant from the secrets broker, of `GITHUB_MERGE_BOT_LAND` or, for a unit
+   that changes a workflow file, its `_WORKFLOWS` profile, then journals the unit, one row with
+   each of its layers and the commit it read, then posts the `merge-bot` check as success on each
+   of the unit's heads, and records the post on the row. No request to the broker stands between
+   the post and the merge.
 6. Merges. A plain pull request merges through `PUT /repos/{owner}/{repo}/pulls/{number}/merge`
    with `merge_method` `squash` and `sha` pinned to the tested head. GitHub squashes onto the
    branch as it stands at the call, so the bot reads its squash commit's parent: where it is not
@@ -452,10 +477,11 @@ each unit not merged yet it:
    that `DISPATCH_MERGE_BOT_STACKS` does not name stops the landing as `stack_not_proven`, before
    any post on its heads.
 
-The merges use a Contents: write installation token of the bot's App, and the check posts a
-Checks: write token. After the last unit merged, the default branch's head must still be the
-commit of that merge, and its root tree must equal the tree the staging tested; the staging then
-ends as landed. Any other head or tree stops the landing, and a different tree also logs an error.
+The merges carry that grant's placeholder, and the check posts carry the grant of
+`GITHUB_DISPATCH_CHECKS`, each through the airlock proxy as App 5341240. After the last unit
+merged, the default branch's head must still be the commit of that merge, and its root tree must
+equal the tree the staging tested; the staging then ends as landed. Any other head or tree stops
+the landing, and a different tree also logs an error.
 
 ### Before the cutover, and stagings another mode started
 
@@ -466,9 +492,6 @@ hold a `merge_queue` rule, or were not read. The passed staging stays in flight,
 the bot records says `ruleset_not_cut_over` (`waits` in `GET /api/v2/merge-bot/groups`). Once a
 read shows the cutover's rules, the same staging lands. So the order of the mode change and the
 ruleset write does not matter. Drain is not held, so a rollback still clears standing successes.
-Land mode also posts and merges nothing while Dispatch's own App, which posts the check, is not
-App 5341240: GitHub would refuse every merge. It logs the App it found once, and again when the
-App changes.
 
 Land lands only a staging land started (`started_mode`). A staging that passes in land but that
 stage mode started was built at stage's group size: it ends with its passing verdict and lands

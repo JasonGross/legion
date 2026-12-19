@@ -176,9 +176,6 @@ type Bot struct {
 	// bot's App at each head its sweeps reached (sweepHeads), so a sweep that one step's lease
 	// cannot finish goes on at the next.
 	sweep map[string]map[string]headSweep
-	// otherApp holds, for each repository, the App other than MergeBotApp that landingAllowed last
-	// warned the bot's writes post as, so it warns once for each such App, not at each step.
-	otherApp map[string]int64
 }
 
 // StagingBuilder builds a staging chain and pushes or deletes its refs through the worker.
@@ -187,8 +184,18 @@ type StagingBuilder interface {
 	DeleteStagingRefs(ctx context.Context, req conflicts.DeleteRefsRequest) error
 }
 
+// StagingTokens hands the bot the access each of its git writes reaches GitHub with: a staging
+// push, a ref delete, and the forward-merge fetch. workflows asks for the access that may also
+// write .github/workflows/, which GitHub requires of a push that creates or updates a ref whose
+// commits change a workflow file.
 type StagingTokens interface {
-	ContentsWriteToken(ctx context.Context, repo string) (string, error)
+	StagingAccess(ctx context.Context, repo string, workflows bool) (StagingAccess, error)
+}
+
+// StagingAccess is the token one git write carries and the proxy it goes through, nil for none.
+type StagingAccess struct {
+	Token string
+	Proxy *conflicts.Proxy
 }
 
 // Teller tells the issue why a member left a staging, once per staging and head.
