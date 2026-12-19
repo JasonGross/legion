@@ -1,6 +1,7 @@
 package mergebotstore_test
 
 import (
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -41,6 +42,22 @@ func pushStaging(t *testing.T) (*mergebotstore.Store, *store.Pool, mergebot.Stag
 		t.Fatalf("RecordStagingRun = %v, %v", ok, err)
 	}
 	return s, p, g
+}
+
+func TestStartStagingRecordsItsStartMode(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{mergebot.ModeLand, ""} {
+		s, p := openStore(t)
+		g := mergebot.Staging{Repo: "acme/widgets", ID: newID(t), Group: newID(t), BaseSHA: "base", Members: []mergebot.Member{{Number: 1, Head: "head-1"}}, StartedMode: mode}
+		if ok, err := s.StartStaging(t.Context(), g); !ok || err != nil {
+			t.Fatalf("StartStaging = %v, %v", ok, err)
+		}
+		got, _, found, err := s.InFlightStaging(t.Context(), g.Repo)
+		var stored *string
+		if scanErr := p.QueryRow(t.Context(), `select started_mode from merge_bot_stagings where repo=$1 and id=$2`, g.Repo, g.ID).Scan(&stored); err != nil || scanErr != nil || !found || got.StartedMode != mode || (stored == nil) != (mode == "") {
+			t.Fatalf("started under %q: read %q (found %t, %v), stored %v (%v)", mode, got.StartedMode, found, err, stored, scanErr)
+		}
+	}
 }
 func TestStartStagingAllowsOnlyOneInFlight(t *testing.T) {
 	t.Parallel()
@@ -145,6 +162,61 @@ func TestEndStagingRefusesStaleStateAndRollsBackLeftFailure(t *testing.T) {
 	untold, err := s.UntoldLeft(t.Context(), g.Repo, 10)
 	if err != nil || len(untold) != 1 {
 		t.Fatalf("untold = %v %v", untold, err)
+	}
+}
+
+func TestPassingLandingVerdictIsRecordedOnlyOnce(t *testing.T) {
+	t.Parallel()
+	s, p, g := pushStaging(t)
+	if ok, err := s.EndStaging(t.Context(), g.Repo, g.ID, 1, 101, mergebot.StagingPassed, nil, nil, mergebot.ModeLand); !ok || err != nil {
+		t.Fatalf("first verdict = %t %v", ok, err)
+	}
+	var before, after time.Time
+	if err := p.QueryRow(t.Context(), `select tested_at from merge_bot_stagings where repo=$1 and id=$2`, g.Repo, g.ID).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.EndStaging(t.Context(), g.Repo, g.ID, 1, 101, mergebot.StagingPassed, nil, nil, mergebot.ModeLand); ok || err != nil {
+		t.Fatalf("duplicate verdict = %t %v", ok, err)
+	}
+	if err := p.QueryRow(t.Context(), `select tested_at from merge_bot_stagings where repo=$1 and id=$2`, g.Repo, g.ID).Scan(&after); err != nil || !after.Equal(before) {
+		t.Fatalf("tested time moved from %v to %v: %v", before, after, err)
+	}
+}
+
+// A passed land staging stays in flight (ended_at null) while its landing runs, and its queue
+// entries count as the bot's only while it does, so an unclassified ending from a step that read
+// the staging before its verdict must not end it. An unpassed staging is the control.
+func TestUnclassifiedEndingLeavesAPassedLandingInFlight(t *testing.T) {
+	t.Parallel()
+	for _, ending := range []string{"unknown", "stalled"} {
+		for _, passed := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/passed=%t", ending, passed), func(t *testing.T) {
+				t.Parallel()
+				s, _, g := pushStaging(t)
+				before, _, _, err := s.InFlightStaging(t.Context(), g.Repo)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if passed {
+					if ok, err := s.EndStaging(t.Context(), g.Repo, g.ID, 1, 101, mergebot.StagingPassed, nil, nil, mergebot.ModeLand); !ok || err != nil {
+						t.Fatalf("passing verdict = %t %v", ok, err)
+					}
+				}
+				var ended bool
+				if ending == "unknown" {
+					ended, err = s.EndUnknownStaging(t.Context(), g.Repo, g.ID, 1, 101, "late unknown ending", mergebot.ModeLand)
+				} else {
+					ended, err = s.EndStalledStaging(t.Context(), g.Repo, g.ID, before.Progress(), "late stall", mergebot.ModeLand)
+				}
+				if err != nil || ended == passed {
+					t.Fatalf("%s ending of a staging with passed=%t = %t %v", ending, passed, ended, err)
+				}
+				got, _, active, err := s.InFlightStaging(t.Context(), g.Repo)
+				if err != nil || active != passed || (passed && got.Verdict != mergebot.StagingPassed) {
+					t.Fatalf("after the %s ending: in flight %t, verdict %q, %v", ending, active, got.Verdict, err)
+				}
+			})
+		}
 	}
 }
 func TestMarkPushSentKeepsTheFirstDatabaseTime(t *testing.T) {

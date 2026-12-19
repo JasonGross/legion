@@ -103,37 +103,16 @@ type workflowFile struct {
 	Text string `json:"text"`
 }
 
-type stagingLeg struct {
-	Labels []string `json:"labels"`
-}
-
-type stagingSelection struct {
-	RunID      string                           `json:"run_id"`
-	RunAttempt string                           `json:"run_attempt"`
-	HeadSHA    string                           `json:"head_sha"`
-	Route      string                           `json:"route"`
-	Complete   bool                             `json:"complete"`
-	Legs       map[string]map[string]stagingLeg `json:"legs"`
-}
-
-type legAttempt struct {
-	RunID      string `json:"run_id"`
-	RunAttempt string `json:"run_attempt"`
-	Job        string `json:"job"`
-	Leg        string `json:"leg"`
-	CheckRunID string `json:"check_run_id"`
-	HeadSHA    string `json:"head_sha"`
-}
-
+// stagingRecord is the merge bot's staging push run of ci.yaml: its attempt-1 run and jobs, and the
+// native-cache evidence of each bazel-bep artifact it uploaded, by artifact name, and the run's
+// latest attempt, since a re-run's leg artifacts replace attempt 1's.
 type stagingRecord struct {
-	Repo           string                       `json:"repo"`
-	ExpectedSHA    string                       `json:"expected_sha"`
-	Run            workflowRun                  `json:"run"`
-	Jobs           []job                        `json:"jobs"`
-	Selection      stagingSelection             `json:"selection"`
-	JobLogs        map[string]string            `json:"job_logs"`
-	LegAttempts    map[string]legAttempt        `json:"leg_attempts"`
-	JobInvocations map[string][]cacheInvocation `json:"job_invocations"`
+	Repo          string                  `json:"repo"`
+	ExpectedSHA   string                  `json:"expected_sha"`
+	Run           workflowRun             `json:"run"`
+	LatestAttempt int                     `json:"latest_attempt"`
+	Jobs          []job                   `json:"jobs"`
+	Caches        map[string]stagingCache `json:"caches"`
 }
 
 type queueEvent struct {

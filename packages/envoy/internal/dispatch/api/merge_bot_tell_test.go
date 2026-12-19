@@ -68,6 +68,7 @@ func TestMergeBotTellerExplainsEachDepartureWithoutPrivateRankText(t *testing.T)
 		{"cancelled", mergebot.ModeStage, mergebot.LeftCancelledThrice, "shard (x86-64-3)", "Reason: the staging work was cancelled 3 times.", "Run: https://github.com/acme/widgets/actions/runs/401\nCancelled work:\n```\nshard (x86-64-3)\n```", 401},
 		{"start cancelled", mergebot.ModeStage, mergebot.LeftCancelledThrice, "start", "Reason: the staging work was cancelled 3 times.", "Run: none (no staging run was selected)\nCancelled work:\n```\nstart\n```", 0},
 		{"land", mergebot.ModeLand, mergebot.LeftOwnFailure, "//pkg:x_test", "Reason: the failed test reads a file that this pull request changes.", "Run: https://github.com/acme/widgets/actions/runs/402\nFailed test:\n```\n//pkg:x_test\n```", 402},
+		{"not ready", mergebot.ModeLand, mergebot.LeftNotReady, "design_gate_not_open", "Reason: it was not ready when the merge bot read it again.", "Run: https://github.com/acme/widgets/actions/runs/403\nNot ready:\n```\ndesign_gate_not_open\n```", 403},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			teller, database, left := newTellerCase(t, tc.mode)
@@ -104,6 +105,45 @@ func TestMergeBotTellerExplainsEachDepartureWithoutPrivateRankText(t *testing.T)
 				t.Fatalf("comment events = %d: %v", n, err)
 			}
 		})
+	}
+}
+
+// The bot's removal of a queue entry its journal did not write is told on the pull request's issue
+// once, with why the bot removed it; a second tell of the same removal writes nothing.
+func TestMergeBotTellerExplainsARemovedForeignQueueEntry(t *testing.T) {
+	t.Parallel()
+	teller, database, _ := newTellerCase(t, mergebot.ModeLand)
+	d := mergebot.ForeignDequeue{Repo: "acme/widgets", Number: 9, Head: strings.Repeat("c", 40), IssueKey: "HIDDEN-1"}
+	if err := database.Pool.QueryRow(t.Context(), `insert into merge_bot_foreign_dequeues(repo,number,head,issue_key,confirmed_at) values($1,$2,$3,$4,now()) returning id`,
+		d.Repo, d.Number, d.Head, d.IssueKey).Scan(&d.ID); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []bool{true, false} {
+		if told, err := teller.TellForeignDequeue(t.Context(), d); told != want || err != nil {
+			t.Fatalf("tell %d = %t %v, want %t", i+1, told, err, want)
+		}
+	}
+	var body string
+	if err := database.Pool.QueryRow(t.Context(), `select c.body from comments c join merge_bot_foreign_dequeues f on c.id::text=f.comment_id where f.id=$1`, d.ID).Scan(&body); err != nil {
+		t.Fatalf("the removal's comment: %v", err)
+	}
+	for _, text := range []string{"#9 at cccccccccccc was removed from GitHub's merge queue of acme/widgets by the merge bot.", "Reason: the merge bot is the only writer of this repository's merge queue"} {
+		if !strings.Contains(body, text) {
+			t.Errorf("missing %q in %q", text, body)
+		}
+	}
+}
+
+func TestMergeBotTellerNamesPersonOrderOnHolderConflict(t *testing.T) {
+	t.Parallel()
+	left := mergebot.StagingLeft{
+		Repo: "cybermonklabs/legion", Number: 1, Head: strings.Repeat("a", 40),
+		Reason: mergebot.LeftConflict, Test: "a.go",
+		Detail: "dispatch://INFRA-1/ask/019404f0-0000-7000-8000-000000000001",
+	}
+	body, err := mergeBotTellBody(left, mergebot.ModeLand)
+	if err != nil || !strings.Contains(body, left.Detail) || !strings.Contains(body, "merges main") {
+		t.Fatalf("holder conflict comment = %q, %v", body, err)
 	}
 }
 

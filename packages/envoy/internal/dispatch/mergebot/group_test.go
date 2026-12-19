@@ -21,9 +21,7 @@ const (
 	botBaseSHA = "base00000000000000000000000000000000000a"
 )
 
-// botRequired are the repository's required checks as the cutover leaves them, with the bot's
-// own check among them: no readiness read before a group counts that one.
-var botRequired = []string{"pr-title", "legion-verdict", mergewindow.BotCheckRunName}
+var botRequired = []string{mergebot.CIOKCheck, "pr-title", "legion-verdict", mergewindow.BotCheckRunName}
 
 // botPassAt is the time of the window pass these tests judge.
 var botPassAt = time.Date(2026, 12, 7, 18, 0, 0, 0, time.UTC)
@@ -38,7 +36,7 @@ func readyPull(number, priority int) mergewindow.PullRequest {
 		Number: number, Head: head, FactsHead: head, HeadRef: fmt.Sprintf("branch-%d", number), BaseRef: botBranch,
 		ChecksHead:       head,
 		Approvals:        []mergewindow.Approval{{Reviewer: "alice", Commit: head, At: botPassAt.Add(-time.Hour), Proof: mergewindow.Readiness{Ready: true}}},
-		PassedChecks:     []string{mergebot.CIOKCheck, "pr-title", "legion-verdict"},
+		PassedChecks:     []string{mergebot.CIOKCheck, "pr-title", "private-names", "legion-verdict"},
 		SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names", "legion-verdict"},
 		Mergeable:        mergewindow.MergeableYes,
 		Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: fmt.Sprintf("INFRA-%d", number),

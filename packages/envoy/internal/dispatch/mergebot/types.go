@@ -21,11 +21,15 @@ import (
 
 // The modes of the merge bot of one repository: off, which records nothing, and print, which
 // records the group it would build at each pass that judges and acts on none of it. Group.Mode
-// holds the mode the bot recorded the group in.
+// holds the mode the bot recorded the group in. Drain is the handover out of land: it enters
+// nothing new, removes the bot's own queue entries from the tail, one per queue read, and finishes
+// the tree checks land started; it records no group and starts no staging, and starts a tree check
+// only for a merge group while its landing is in flight.
 const (
 	ModeOff   = "off"
 	ModePrint = "print"
 	ModeStage = "stage"
+	ModeDrain = "drain"
 	ModeLand  = "land"
 )
 
@@ -64,10 +68,12 @@ type Group struct {
 // Member is one pull request of a Group: its number, the head the group holds it at, and its
 // delivery rank as the window read it at that pass.
 type Member struct {
-	Number int
-	Head   string
-	Rank   mergewindow.DeliveryRank
-	Lower  int // the member this pull request is stacked on, 0 for none
+	Number       int
+	Head         string
+	Rank         mergewindow.DeliveryRank
+	Lower        int // the member this pull request is stacked on, 0 for none
+	OrderLink    string
+	OrderHolders []int
 }
 
 // LeftOut is one pull request of the window's admission list that a Group does not hold: its
@@ -111,11 +117,17 @@ const (
 	// LeftOutIssueAcceptanceNotPassed is a head without a passing acceptance:owner step
 	// at that head or an earlier head with a proved clean-base-merge-only suffix.
 	LeftOutIssueAcceptanceNotPassed LeftOutReason = "issue_acceptance_not_passed"
+	// LeftOutDesignGateNotOpen is a stage- or land-mode head whose Dispatch issue's design gate does
+	// not read open while the base's ruleset does not require Legion verification: closed, unknown,
+	// unread, not published, or published by a daemon older than the verdict.
+	LeftOutDesignGateNotOpen LeftOutReason = "design_gate_not_open"
 	// LeftOutBeyondSize is a ready pull request after the first Size ready ones: the group is full.
 	LeftOutBeyondSize LeftOutReason = "beyond_size"
 	// LeftOutWaitsForLayer is a pull request stacked on a lower one, LeftOut.Behind, that the group
 	// does not hold.
 	LeftOutWaitsForLayer LeftOutReason = "waits_for_layer"
+	// LeftOutStackedWaitsForRetarget is a land-mode layer whose base is not the default branch.
+	LeftOutStackedWaitsForRetarget LeftOutReason = "stacked_waits_for_retarget"
 	// LeftOutWaitsForCap is a pull request the window's queue cap leaves out of the queue.
 	LeftOutWaitsForCap LeftOutReason = "waits_for_cap"
 	// LeftOutNotJudged is a pull request the window's pass did not judge.
@@ -197,11 +209,16 @@ type QueueGroup struct {
 }
 
 // QueueEntry is one entry of a merge queue: the pull request it names, at the head it names, and
-// its place in the queue as GitHub numbers it.
+// its place in the queue as GitHub numbers it. ID and EnqueuedAt are GitHub's identity of the entry
+// (MergeQueueEntry.id and enqueuedAt); ByApp is that the App that writes the bot's entries entered
+// it. A re-entry of the same pull request is another entry, with its own enqueuedAt.
 type QueueEntry struct {
-	Number   int
-	Head     string
-	Position int
+	Number     int
+	Head       string
+	Position   int
+	ID         string
+	EnqueuedAt time.Time
+	ByApp      bool
 }
 
 // Store keeps the group and outcome records the bot's print loop reads and writes.
@@ -248,6 +265,10 @@ const (
 	LeftUnknown         = "unknown"
 	LeftStalled         = "stalled"
 	LeftStaleStack      = "stale_stack"
+	// LeftNotReady is a member that was not ready when the bot read it again: at its staging's
+	// end, when the window held it or its tree made it a draft again, or before its queue entry.
+	// The departure's Test names the fact that held it. It holds no head out of a later group.
+	LeftNotReady = "not_ready"
 )
 
 // Reasons for a staging push.
@@ -276,7 +297,9 @@ type Staging struct {
 	ConsumedHalves []int          // one-based half ordinals retired or staged, persisted atomically
 	FirstFailure   FailureContext // written once, unchanged across retries
 	StartedAt      time.Time      // database time
+	StartedMode    string         // the mode it started under; empty for a row from before the mode was recorded
 	EndedAt        time.Time      // database time; zero while in flight
+	TestedAt       time.Time      // database time the run passed; zero for none
 	RefsDeletedAt  time.Time
 }
 

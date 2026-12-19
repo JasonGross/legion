@@ -238,6 +238,8 @@ func (g *recordingGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/zip")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(g.targets[id])
+	case path == "/app":
+		g.encode(w, http.StatusOK, map[string]any{"id": 42, "slug": "merge-bot-tests"})
 	default:
 		githubtest.Unexpected(g.t, w, r)
 	}

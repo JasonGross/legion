@@ -11,7 +11,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
@@ -69,17 +68,19 @@ func (b *Bot) logRetryError(s Staging, err error) {
 }
 
 func (b *Bot) stageStep(ctx context.Context, repo string) {
-	if mode := b.Modes.Of(repo); mode != ModeStage && mode != ModeLand {
+	if mode := b.Modes.Of(repo); mode != ModeStage && !finishesLanding(mode) {
 		return
 	}
 	if b.Store == nil || b.Stagings == nil || b.Builder == nil || b.Tokens == nil || b.StagingGitHub == nil {
 		return
 	}
-	if b.CIMode == "dispatch" && b.StagingDispatch == nil {
-		return
-	}
 	if err := b.finishStagings(ctx, repo); err != nil {
 		b.log().Warn("dispatch: merge bot: finish staging", "repo", repo, "error", err)
+	}
+	// In land and drain the bot is the queue's one writer, landing in flight or not; in stage the
+	// roles still enter the queue.
+	if finishesLanding(b.Modes.Of(repo)) {
+		b.sweepQueue(ctx, repo)
 	}
 	cache := causeCache{}
 	budget := outcomeState{budget: outcomeReadBudget{left: OutcomeReadsPerStep}}
@@ -117,6 +118,9 @@ func (b *Bot) stageStep(ctx context.Context, repo string) {
 }
 
 func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeState) (bool, error) {
+	if b.Modes.Of(repo) == ModeDrain {
+		return false, nil
+	}
 	group, ok, err := b.Store.LastGroup(ctx, repo)
 	if err != nil || !ok {
 		return false, err
@@ -199,19 +203,11 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 			b.logTokenRefusal(repo, "Contents: write", err)
 			return false, nil
 		}
-		// A dispatch-mode staging starts its CI with Actions: write; mint it as Contents: write is
-		// minted, so a missing grant starts no staging rather than ending one whose CI never started.
-		if b.CIMode == "dispatch" {
-			if _, err := b.Tokens.ActionsWriteToken(ctx, repo); err != nil {
-				b.logTokenRefusal(repo, "Actions: write", err)
-				return false, nil
-			}
-		}
 		id, err := uuid.NewV7()
 		if err != nil {
 			return false, err
 		}
-		staging := Staging{Repo: repo, ID: id, Group: group.ID, BaseSHA: group.BaseSHA, Members: members}
+		staging := Staging{Repo: repo, ID: id, Group: group.ID, BaseSHA: group.BaseSHA, Members: members, StartedMode: b.Modes.Of(repo)}
 		if hasHalf {
 			staging.HalfOf = split.ID
 		}
@@ -256,6 +252,10 @@ func (b *Bot) stagingRequest(ctx context.Context, s Staging) (conflicts.StageReq
 	return req, true
 }
 func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, cache *causeCache) (bool, error) {
+	mode := b.Modes.Of(s.Repo)
+	if (finishesLanding(mode) || mode == ModeStage) && (s.Verdict == StagingPassed || s.Verdict == StagingLands) {
+		return b.landStaging(ctx, s)
+	}
 	moved, err := b.tryStagingTransition(ctx, s, dbNow, cache)
 	if moved {
 		return moved, err
@@ -264,7 +264,7 @@ func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, ca
 		if err != nil {
 			b.log().Warn("dispatch: merge bot: transition could not move before ending stalled staging", "repo", s.Repo, "error", err)
 		}
-		return stagingCAS(b.Stagings.EndStalledStaging(ctx, s.Repo, s.ID, s.Progress(), reason, b.Modes.Of(s.Repo)))
+		return stagingCAS(b.Stagings.EndStalledStaging(ctx, s.Repo, s.ID, s.Progress(), reason, b.endMode(s)))
 	}
 	return false, err
 }
@@ -275,12 +275,24 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 	if err != nil {
 		return false, err
 	}
-	if found && slices.ContainsFunc(group.LeftOut, func(left LeftOut) bool {
-		return (left.Reason == LeftOutHeld || left.Reason == LeftOutDraft) && slices.ContainsFunc(s.Members, func(m Member) bool { return m.Number == left.Number })
-	}) {
-		n, run := stagingPushPosition(s.Pushes)
-		// No staging-cancel writer exists. Ignore this run's eventual result.
-		return b.endStaging(ctx, s, n, run, StagingNotReady, nil, nil)
+	if found {
+		var held []StagingLeft
+		for _, left := range group.LeftOut {
+			if left.Reason != LeftOutHeld && left.Reason != LeftOutDraft {
+				continue
+			}
+			if m, member := memberNumber(s.Members, left.Number); member {
+				held = append(held, stagingLeft(s, m, LeftNotReady, 0, string(left.Reason)))
+			}
+		}
+		if len(held) > 0 {
+			n, run := stagingPushPosition(s.Pushes)
+			for i := range held {
+				held[i].Run = run
+			}
+			// No staging-cancel writer exists. Ignore this run's eventual result.
+			return b.endStaging(ctx, s, n, run, StagingNotReady, held, nil)
+		}
 	}
 	if s.SHA == "" {
 		req, ok := b.stagingRequest(ctx, s)
@@ -320,52 +332,27 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		}
 		return stagingCAS(b.Stagings.MarkPushSent(ctx, s.Repo, s.ID, push.N))
 	}
-	if b.CIMode == "dispatch" && push.Run == 0 {
-		proposed, err := uuid.NewV7()
-		if err != nil {
-			return false, err
-		}
-		claimed, started, intent, err := b.Stagings.ClaimStagingDispatch(ctx, s.Repo, s.ID, push.N, proposed)
-		if err != nil {
-			return false, err
-		}
-		if claimed {
-			run, err := b.StagingDispatch.Start(ctx, s.Repo, push.Ref, s.BaseSHA, intent.String())
-			if err != nil {
-				if definiteDispatchRefusal(err) {
-					return b.refuseStagingDispatch(ctx, s, push, err)
-				}
-				return false, err
+	// The push started the staging's CI: ci.yaml runs on a push of the bot's branches. The run is
+	// the lowest push run at the staged commit on the push's own branch.
+	runs, completionErr := b.StagingGitHub.EventRuns(ctx, s.Repo, s.SHA, StagingRunEvent)
+	var pushRun StagingRun
+	if completionErr == nil {
+		for _, run := range runs {
+			if run.Branch == push.Ref && (push.Run == 0 && (pushRun.ID == 0 || run.ID < pushRun.ID) || run.ID == push.Run) {
+				pushRun = run
 			}
-			if run <= 0 {
-				return false, errors.New("dispatch did not identify its run")
-			}
-			return stagingCAS(b.Stagings.RecordStagingRun(ctx, s.Repo, s.ID, push.N, run))
 		}
-		if !started.IsZero() && dbNow.Sub(started) > b.intervals().StagingRunGrace {
-			return b.cancelStaging(ctx, s, push, []string{"start"}, PushOutsideCancel)
-		}
-		return false, nil
 	}
 	if push.Run == 0 {
-		runs, err := b.StagingGitHub.StagingRuns(ctx, s.Repo, s.SHA)
-		if err != nil {
-			return false, err
+		if completionErr != nil {
+			return false, completionErr
 		}
-		// Listing a re-run changes its latest attempt, not the identity of attempt 1.
-		// RunJobs, FailedTargets and AttemptStarted always read that original attempt.
-		for _, run := range runs {
-			if n, ok := stagingRefOf(s.ID, run.Branch); ok && n == push.N && run.ID > 0 {
-				bound, err := b.Stagings.RecordStagingRun(ctx, s.Repo, s.ID, push.N, run.ID)
-				if err != nil {
-					return bound, err
-				}
-				if run.Completed {
-					stamped, err := b.Stagings.RecordStagingCompletion(ctx, s.Repo, s.ID, push.N, run.ID)
-					return stagingCAS(bound || stamped, err)
-				}
-				return stagingCAS(bound, nil)
+		if pushRun.ID != 0 {
+			// The listing that binds the run may already show it ended: keep that observation.
+			if bound, err := b.Stagings.RecordStagingRun(ctx, s.Repo, s.ID, push.N, pushRun.ID); err != nil || !bound || !pushRun.Completed {
+				return stagingCAS(bound, err)
 			}
+			return stagingCAS(b.Stagings.RecordStagingCompletion(ctx, s.Repo, s.ID, push.N, pushRun.ID))
 		}
 		if dbNow.Sub(push.SentAt) > b.intervals().StagingRunGrace {
 			return b.cancelStaging(ctx, s, push, []string{"start"}, PushOutsideCancel)
@@ -374,61 +361,21 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 	}
 	// Completion is independent evidence: a jobs-read error must not prevent
 	// its database-time deadline from starting.
-	var completionErr error
-	var dispatchRun StagingRun
-	if push.CompletedAt.IsZero() || b.CIMode == "dispatch" {
-		var runs []StagingRun
-		if b.CIMode == "dispatch" {
-			runs, completionErr = b.StagingDispatch.Runs(ctx, s.Repo, s.SHA)
-			if completionErr == nil {
-				for _, run := range runs {
-					if run.ID == push.Run && run.Branch == push.Ref {
-						dispatchRun = run
-						break
-					}
-				}
-			}
-		} else {
-			runs, completionErr = b.StagingGitHub.StagingRuns(ctx, s.Repo, s.SHA)
+	if push.CompletedAt.IsZero() && completionErr == nil && pushRun.ID != 0 && pushRun.Completed {
+		if _, err := b.Stagings.RecordStagingCompletion(ctx, s.Repo, s.ID, push.N, push.Run); err != nil {
+			return false, err
 		}
-		if push.CompletedAt.IsZero() && completionErr == nil && slices.ContainsFunc(runs, func(run StagingRun) bool { return run.ID == push.Run && run.Branch == push.Ref && run.Completed }) {
-			if _, err := b.Stagings.RecordStagingCompletion(ctx, s.Repo, s.ID, push.N, push.Run); err != nil {
-				return false, err
-			}
-			return true, nil
-		}
-		if completionErr == nil && dbNow.Sub(push.SentAt) > b.intervals().StagingRunGrace &&
-			!slices.ContainsFunc(runs, func(run StagingRun) bool { return run.ID == push.Run && run.Branch == push.Ref }) {
-			return b.cancelStaging(ctx, s, push, []string{"start"}, PushOutsideCancel)
-		}
+		return true, nil
+	}
+	if completionErr == nil && pushRun.ID == 0 && dbNow.Sub(push.SentAt) > b.intervals().StagingRunGrace {
+		return b.cancelStaging(ctx, s, push, []string{"start"}, PushOutsideCancel)
 	}
 	jobs, err := b.StagingGitHub.RunJobs(ctx, s.Repo, push.Run)
 	if err != nil {
 		return false, errors.Join(completionErr, err)
 	}
-	if b.CIMode == "dispatch" && (completionErr != nil || dispatchRun.ID == 0) {
-		return false, completionErr
-	}
-	var state RunState
-	if b.CIMode == "dispatch" {
-		state = judgeDispatchRun(jobs, s.SHA)
-		if dispatchRun.Completed && cievidence.Conclusion(dispatchRun.Conclusion).Class() == cievidence.ClassFail {
-			state = RunRed
-		}
-		if slices.ContainsFunc(jobs, func(job RunJob) bool {
-			return cievidence.Conclusion(job.Conclusion).IsExactTimeout() || cievidence.Conclusion(job.Conclusion).IsExactFailure() && job.FailedInGroupsStep
-		}) {
-			state = RunRed
-		}
-	} else {
-		state = judgeRun(jobs)
-	}
-	// A failed dispatch run is split whole: neither a restart nor a retry applies to it.
-	dispatchFailed := b.CIMode == "dispatch" && !push.CompletedAt.IsZero() && dispatchRun.Completed &&
-		(cievidence.Conclusion(dispatchRun.Conclusion).Class() == cievidence.ClassFail ||
-			slices.ContainsFunc(jobs, func(job RunJob) bool { return cievidence.Conclusion(job.Conclusion).IsExactTimeout() }))
 	var failedJobs []FailedJob
-	if !dispatchFailed && slices.ContainsFunc(jobs, func(job RunJob) bool {
+	if slices.ContainsFunc(jobs, func(job RunJob) bool {
 		return job.FailedInSetupStep
 	}) {
 		failures, err := readRunFailures(ctx, b.StagingGitHub, s.Repo, GroupRun{ID: push.Run, Attempt: 1}, cache)
@@ -439,7 +386,8 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 	}
 	// An outside cancel restarts before readiness is judged, so waiting for the window's next
 	// judgement cannot hold it past its 15-minute bound; the restarted run's end reads readiness.
-	if recovery := recoveryOf(jobs, failedJobs); !dispatchFailed && recovery.Restart {
+	// The jobs alone show it, so an unreadable run listing does not hold it.
+	if recovery := recoveryOf(jobs, failedJobs); recovery.Restart {
 		if len(push.Retry) > 0 {
 			executed, readErr := b.StagingGitHub.ExecutedTargets(ctx, s.Repo, push.Run)
 			if readErr != nil {
@@ -450,35 +398,45 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		}
 		return b.cancelStaging(ctx, s, push, recovery.Works, PushOutsideCancel)
 	}
+	if completionErr != nil || pushRun.ID == 0 {
+		return false, completionErr
+	}
+	state := judgeRun(jobs, s.SHA)
+	switch cievidence.Conclusion(pushRun.Conclusion).Class() {
+	case cievidence.ClassFail:
+		// A run GitHub ended failed is red, whatever its jobs listing shows: a run that failed
+		// before its gates ran has no gate to read.
+		if pushRun.Completed {
+			state = RunRed
+		}
+	case cievidence.ClassPass:
+	default:
+		if state == RunGreen {
+			state = RunIncomplete
+		}
+	}
+	// A timed-out job, or a test that failed where the run's groups run, is red even when a
+	// cancellation left the gates without a result: neither a restart nor a pass can erase it.
+	if slices.ContainsFunc(jobs, func(job RunJob) bool {
+		conclusion := cievidence.Conclusion(job.Conclusion)
+		return conclusion.IsExactTimeout() || conclusion.IsExactFailure() && job.FailedInGroupsStep
+	}) {
+		state = RunRed
+	}
 	if !push.CompletedAt.IsZero() && state != RunIncomplete {
-		ready, judged := b.stagingReadyAtConclusion(ctx, s)
+		notReady, ready, judged := b.notReadyAtConclusion(ctx, s, push.Run)
 		if !judged {
 			return false, nil
 		}
 		if !ready {
-			return b.endStaging(ctx, s, push.N, push.Run, StagingNotReady, nil, nil)
+			return b.endStaging(ctx, s, push.N, push.Run, StagingNotReady, notReady, nil)
 		}
 	}
-	if dispatchFailed {
-		return b.finishDispatchFailure(ctx, s, push, dbNow)
-	}
-	if b.CIMode == "dispatch" && dispatchRun.Completed && cievidence.Conclusion(dispatchRun.Conclusion).Class() == cievidence.ClassCancelled && state != RunRed {
+	if pushRun.Completed && cievidence.Conclusion(pushRun.Conclusion).Class() == cievidence.ClassCancelled && state != RunRed {
 		return b.cancelStaging(ctx, s, push, []string{"workflow"}, PushOutsideCancel)
 	}
-	if push.CompletedAt.IsZero() {
-		return false, completionErr
-	}
-	if state == RunIncomplete {
+	if push.CompletedAt.IsZero() || state == RunIncomplete {
 		return false, nil
-	}
-	if b.CIMode == "dispatch" {
-		if state == RunGreen {
-			if cievidence.Conclusion(dispatchRun.Conclusion).Class() != cievidence.ClassPass {
-				return false, nil
-			}
-			return b.endStaging(ctx, s, push.N, push.Run, StagingPassed, nil, nil)
-		}
-		return b.finishDispatchFailure(ctx, s, push, dbNow)
 	}
 	cause := Cause{Complete: true}
 	if state == RunRed {
@@ -575,53 +533,10 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 			if reason == "" {
 				reason = "the failed targets do not identify a unique responsible member of this unit"
 			}
-			return stagingCAS(b.Stagings.EndUnknownStaging(ctx, s.Repo, s.ID, push.N, push.Run, reason, b.Modes.Of(s.Repo)))
+			return stagingCAS(b.Stagings.EndUnknownStaging(ctx, s.Repo, s.ID, push.N, push.Run, reason, b.endMode(s)))
 		}
 		return b.endStaging(ctx, s, push.N, push.Run, StagingSplits, nil, halves)
 	}
-}
-
-func (b *Bot) finishDispatchFailure(ctx context.Context, s Staging, push StagingPush, dbNow time.Time) (bool, error) {
-	cause := Cause{Unknown: "dispatch workflow failed", Complete: false}
-	record, _ := runCauseOf(RunCause{Repo: s.Repo, Run: push.Run, Attempt: 1, GroupSHA: s.SHA, At: dbNow}, cause)
-	if _, err := b.Store.RecordRunCause(ctx, record); err != nil {
-		return false, err
-	}
-	halves := splitStaging(s.Members)
-	if len(halves) < 2 {
-		return stagingCAS(b.Stagings.EndUnknownStaging(ctx, s.Repo, s.ID, push.N, push.Run, cause.Unknown, b.Modes.Of(s.Repo)))
-	}
-	return b.endStaging(ctx, s, push.N, push.Run, StagingSplits, nil, halves)
-}
-
-// definiteDispatchRefusal reports whether err proves that GitHub started no run: GitHub answered
-// the dispatch with a 4xx, a rate limit included, or the Actions: write token was refused before
-// any dispatch was sent. Any other error leaves the claim, since the run may exist.
-func definiteDispatchRefusal(err error) bool {
-	var status *githubapp.StatusError
-	if errors.As(err, &status) {
-		return status.Status >= 400 && status.Status < 500
-	}
-	var limited *githubapp.RateLimitError
-	return errors.As(err, &limited) || errors.Is(err, githubapp.ErrNoActionsWrite)
-}
-
-// refuseStagingDispatch releases the dispatch claim that GitHub's definite refusal left without
-// a run, and records the refusal: nothing was cancelled, so it is no outside cancel. At
-// CISendLimit refusals of the push, the staging ends stalled, naming GitHub's answer.
-func (b *Bot) refuseStagingDispatch(ctx context.Context, s Staging, push StagingPush, err error) (bool, error) {
-	refusal := err.Error()
-	refusals, recordErr := b.Stagings.RefuseStagingDispatch(ctx, s.Repo, s.ID, push.N, refusal)
-	if recordErr != nil || refusals == 0 {
-		return false, errors.Join(recordErr, err)
-	}
-	b.log().Warn("dispatch: merge bot: GitHub refused the staging CI dispatch", "repo", s.Repo, "staging", s.ID, "push", push.N, "refusals", refusals, "error", err)
-	if refusals < CISendLimit {
-		// One send per step: the next step claims and sends again.
-		return false, nil
-	}
-	reason := fmt.Sprintf("GitHub refused the staging CI dispatch %d times: %s", refusals, refusal)
-	return stagingCAS(b.Stagings.EndStalledStaging(ctx, s.Repo, s.ID, s.Progress(), reason, b.Modes.Of(s.Repo)))
 }
 
 func stagingLeft(s Staging, m Member, reason string, run int64, test string) StagingLeft {
@@ -641,7 +556,14 @@ func stagingLefts(s Staging, numbers []int, reason string, run int64, test strin
 
 // endStaging ends s, expected at push n and run, with verdict, its departures and its halves.
 func (b *Bot) endStaging(ctx context.Context, s Staging, n int, run int64, verdict StagingVerdict, left []StagingLeft, halves [][]int) (bool, error) {
-	return stagingCAS(b.Stagings.EndStaging(ctx, s.Repo, s.ID, n, run, verdict, left, halves, b.Modes.Of(s.Repo)))
+	return stagingCAS(b.Stagings.EndStaging(ctx, s.Repo, s.ID, n, run, verdict, left, halves, b.endMode(s)))
+}
+
+// endMode is the mode s ends in: its repository's mode. Drain enters nothing new (spec "The
+// handover"), so a staging that ends in drain ends in drain and lands nothing, whatever mode it
+// started under; a landing already in flight is drained from the tail (Bot.drainLanding).
+func (b *Bot) endMode(s Staging) string {
+	return b.Modes.Of(s.Repo)
 }
 func (b *Bot) intendStagingPush(ctx context.Context, s Staging, after int, run int64, reason string, pairs []RetryPair) (bool, error) {
 	return stagingCAS(b.Stagings.IntendPush(ctx, s.Repo, s.ID, after, run, StagingPush{N: after + 1, Ref: fmt.Sprintf("automation/merge-bot/%s/%d", s.ID, after+1), Reason: reason, Retry: pairs}))

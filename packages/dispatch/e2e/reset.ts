@@ -294,9 +294,11 @@ const tablesIfPresent = [
   // No foreign key reaches the merge-bot's repository-keyed state from the roots above.
   // It is optional here too, since an older server schema has none of these tables.
   "merge_bot_groups",
+  "merge_bot_foreign_dequeues",
   "merge_bot_judgements",
   "merge_bot_outcome_claims",
   "merge_bot_outcomes",
+  "merge_bot_person_order_journal",
   "merge_bot_queue_reads",
   "merge_bot_run_causes",
   // Staging state is optional for older schemas; list dependent rows before stagings.
