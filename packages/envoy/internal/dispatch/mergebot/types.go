@@ -132,7 +132,8 @@ const (
 	LeftOutIssueAcceptanceNotPassed LeftOutReason = "issue_acceptance_not_passed"
 	// LeftOutDesignGateNotOpen is a stage- or land-mode head whose Dispatch issue's design gate does
 	// not read open while the base's ruleset does not require Legion verification: closed, unknown,
-	// unread, not published, or published by a daemon older than the verdict.
+	// not published, or published by a daemon older than the verdict. A gate read that fails leaves
+	// the issue's facts not read instead (LeftOutFactNotRead).
 	LeftOutDesignGateNotOpen LeftOutReason = "design_gate_not_open"
 	// LeftOutBeyondSize is a ready pull request whose unit does not go into the group: past its
 	// room under Size, or after a unit that closed the group.
