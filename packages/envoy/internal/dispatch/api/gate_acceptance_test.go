@@ -18,6 +18,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
@@ -307,10 +308,12 @@ func TestTheMergeBotLeavesOutAHeadWhenItsAcceptanceReadFails(t *testing.T) {
 	results, readErr := r.gate.ResultsAt(t.Context(), r.issue, head, r.repo, r.base, 70)
 
 	priority := 1
+	own := deliveryrank.Base{Issue: r.issue, Project: "GATE", Board: "a"}
 	pr := mergewindow.PullRequest{Number: 70, Head: head, FactsHead: head, ChecksHead: head, HeadRef: "b70", BaseRef: "main",
 		Approvals:        []mergewindow.Approval{{Reviewer: "alice", Commit: head, Proof: mergewindow.Readiness{Ready: true}}},
 		SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names"}, Mergeable: mergewindow.MergeableYes,
-		Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: r.issue, Project: "GATE", Priority: &priority, BoardRank: "a"}}
+		Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: r.issue, Project: "GATE", Priority: &priority, BoardRank: "a",
+			Ranked: deliveryrank.Ranked{Own: own, Effective: own}}}
 	var passAt time.Time
 	if err := pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&passAt); err != nil {
 		t.Fatal(err)
