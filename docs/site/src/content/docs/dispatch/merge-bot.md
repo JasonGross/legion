@@ -575,11 +575,15 @@ inputs, evidence and refusal rules. Exit statuses are 0 PASS, 1 FAIL, 2 invalid 
 3 UNKNOWN for unreadable or empty evidence. `--from-file` reads recorded JSON and `--record`
 retains the collected evidence, including an unsuccessful check.
 
-- `required-set` checks the exact required-check set in the repository ruleset, each check pinned
-  to the App that posts it, a bypass list that lets only the repository Admin role bypass, through
-  a pull request, the ruleset's merge queue on `main`, that no `workflows` rule or classic branch
-  protection requires a check on `main`, and that `ci.yaml` on `main`, bound to its git blob hash,
-  has no `merge_group` trigger.
+- `required-set` checks the exact required-check set in the repository ruleset (`ci-ok`,
+  `pr-title`, `private-names` and `merge-bot`, with `Legion verification` once it is required),
+  each check pinned to the App that posts it, a bypass list that lets only the repository Admin
+  role bypass, through a pull request, that the ruleset has no merge queue, no strict
+  up-to-date policy, a linear-history rule, squash as its one merge method and an approving
+  review until `Legion verification` is required, that no `merge_queue` or `workflows` rule or
+  classic branch protection applies to `main` beside it, and
+  that `ci.yaml` on `main`, bound to its git blob hash, keeps the `merge_group` trigger that the
+  rollback needs.
 - `staging` checks the bound ref/SHA, attempt-1 jobs, required work and shared-cache evidence.
 - `writer` compares queue entry/removal evidence with the journal, and checks the bypass list as
   `required-set` does.
