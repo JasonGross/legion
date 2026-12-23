@@ -444,6 +444,7 @@ type Store interface {
 	DropOutboxRows(ctx context.Context, tx pgx.Tx, rows []int64) error
 	DropUnfencedCheckWakes(ctx context.Context, tx pgx.Tx, check ProductionCheck) error
 	OutboxLeased(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) (bool, error)
+	StartPredatesRetirement(ctx context.Context, tx pgx.Tx, id int64, token claim.Token) (bool, error)
 	TreeIssues(ctx context.Context, tx pgx.Tx, tree string) ([]Issue, error)
 	EarlierNotices(ctx context.Context, tx pgx.Tx, tree string, id int64) ([]OutboxRow, error)
 	TreeCloses(ctx context.Context, tx pgx.Tx, tree string) ([]OutboxRow, error)
