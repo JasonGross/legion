@@ -1612,8 +1612,13 @@ export class DispatchApiClient {
     return this.post("/api/v1/definitions", {}, input, bounds);
   }
 
-  getDefinition(id: string) {
-    return this.read("/api/v1/definitions/{id}", { id });
+  getDefinition(id: string, signal?: AbortSignal) {
+    return this.read(
+      "/api/v1/definitions/{id}",
+      { id },
+      undefined,
+      signal ? { signal } : undefined
+    );
   }
 
   getAsk(id: string, press?: NamedPress) {
