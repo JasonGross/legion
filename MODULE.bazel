@@ -381,8 +381,6 @@ bun_checkout = use_repo_rule("//bazel/tools:repositories.bzl", "bun_checkout")
 
 bun_checkout(name = "bun_checkout")
 
-# The cold frozen install behind the fault proxy, its Bun cache, and the proxy log
-# that //.github/scripts:proof_sdk_offline reads.
 proof_sdk_fetch_repository = use_repo_rule("//.github/scripts:proof_sdk_offline.bzl", "proof_sdk_fetch_repository")
 
 proof_sdk_fetch_repository(name = "proof_sdk_offline_fetch")
@@ -400,6 +398,12 @@ deb_package(
 )
 
 deb_package(
+    name = "patch",
+    executables = {"patch": "usr/bin/patch"},
+    lock = "//bazel/deb:patch.lock.json",
+)
+
+deb_package(
     name = "postgresql",
     executables = {
         "pg_dump": "usr/lib/postgresql/18/bin/pg_dump",
@@ -407,6 +411,12 @@ deb_package(
         "psql": "usr/lib/postgresql/18/bin/psql",
     },
     lock = "//bazel/deb:postgresql.lock.json",
+)
+
+deb_package(
+    name = "tar",
+    executables = {"tar": "usr/bin/tar"},
+    lock = "//bazel/deb:tar.lock.json",
 )
 
 deb_package(
