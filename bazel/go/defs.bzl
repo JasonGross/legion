@@ -231,6 +231,7 @@ def all_files(include_sleep_rule = True):
             srcs = native.glob(["*.go", "testdata/**"], allow_empty = True),
             visibility = ["//visibility:public"],
         )
+
     # The package's Go sleep test (packages/envoy/internal/lint/testsleep/defs.bzl).
     if not native.existing_rule("go_sleep_test"):
         go_sleep_test()
@@ -849,7 +850,7 @@ def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cac
         tags = without_docker(tags)
     _go_test_or_wrapper(name = name, data = data, tags = tags, deadline = deadline, check = check, tagged = tag, tools = tools, cacheable = cacheable, services = given_services, images = given_images, inherited = inherited, attrs = attrs, shards = shards)
 
-def go_tagged_inner(name, of, tag, data = None, visibility = None):
+def go_tagged_inner(name, of, tag, data = None, visibility = None, x_defs = {}):
     """Only the inner test of a tagged wrapper, for a wrapper macro of its own: the go_test name
     (`<its public test>_inner`), `of`'s sources, dependencies, embedded library, data, x_defs,
     gc_goopts and target_compatible_with (its inner's, for a wrapper) compiled with
@@ -863,6 +864,7 @@ def go_tagged_inner(name, of, tag, data = None, visibility = None):
       data: None inherits `of`'s data. An explicit list always gets //:bazel_pins and gets the
         package's all_files if nonempty. Use [] when the wrapper supplies the runtime inputs.
       visibility: the packages allowed to use the inner directly.
+      x_defs: linker variable overrides for this driver.
     """
     _, build = _of(name, of)
     if data == None:
@@ -879,7 +881,7 @@ def go_tagged_inner(name, of, tag, data = None, visibility = None):
         embedsrcs = build.get("embedsrcs", []),
         deps = build.get("deps", []),
         data = data,
-        x_defs = build.get("x_defs", {}),
+        x_defs = dict(build.get("x_defs", {}), **x_defs),
         gc_goopts = build.get("gc_goopts", []),
         gotags = [tag],
         target_compatible_with = build.get("target_compatible_with", []),
