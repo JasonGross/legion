@@ -321,6 +321,7 @@ _E2E_UNREAD = [
     "*.md",
     "**/*.bzl",
     "BUILD.bazel",
+    "e2e/playwright.merge.config.cjs",
     "e2e/planted-faults/**",
     "e2e/tools/browser-cover/**",
     "e2e/tools/reference/**",
@@ -369,6 +370,7 @@ filegroup(
             ".tsbuild/**",
             "e2e/**/*.e2e.ts",
             "e2e/**/*.spec.ts",
+            "e2e/playwright.merge.config.cjs",
             "e2e/playwright-report/**",
             "e2e/shard-weights.json",
             "e2e/verified-github-shard-weights.json",
@@ -1274,6 +1276,9 @@ exports_files(
 
 # keep
 exports_files(
-    ["e2e/visual-run.sh"],
+    [
+        "e2e/playwright.merge.config.cjs",
+        "e2e/visual-run.sh",
+    ],
     visibility = ["//.github/scripts:__pkg__"],
 )
