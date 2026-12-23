@@ -51,17 +51,19 @@ split groups take; a group whose modules do not read the file writes the same di
 its key. A change to a module runs every group's action again, and a pull request's selection
 (bazel-diff) reaches every group's target, since both hash inputs and not outputs; a group whose
 directory comes out the same keeps its key, so its result comes from the cache wherever an earlier
-run stored one for those inputs. The real-stack groups are the lists of
-`packages/dispatch/browser-groups.bzl`, packed by each spec's measured full-lane time so each group
-runs about six minutes of tests; a spec those lists do not name joins the group its path hashes
-to, so a pull request that adds a spec changes one group and edits no list of them. A group added
-at the end changes the number the hash is taken modulo, and so the group of every spec placed by
-its hash: a change that adds one names each such spec in the group it ran in first. The files no
-group holds are `e2e/browser-step-specs.bzl`'s, which the step targets run. The stub specs, the
-layout rows among them, are one group, which serves the web build and starts no server; a
-real-stack group starts its own file store, database and servers. The concurrent-edit witness,
-the lane's longest spec, runs in two parts (Playwright's `--shard`). A group target that is not
-`external` may be served from the cache, and the daily run with no cache compares it.
+run stored one for those inputs. The real-stack and stub groups are the lists of
+`packages/dispatch/browser-groups.bzl`, packed by each spec's measured full-lane time, corrected by
+what its group took uncached, so each group runs about 35 s of rows over its four workers; a spec
+those lists do not name joins the group of its stack its path hashes to, so a pull request that
+adds a spec changes one group and edits no list of them. A group added at the end changes the
+number the hash is taken modulo, and so the group of every spec placed by its hash: a change that
+adds one names each such spec in the group it ran in first. The files no group holds are
+`e2e/browser-step-specs.bzl`'s, which the step targets run. A stub group serves the web build and
+starts no server; a real-stack group starts its own file store, database and servers. A spec
+longer than one group, the concurrent-edit witness among them, runs in parts (Playwright's
+`--shard`), each on the shard numbers `BROWSER_SPLIT_SPECS` lists for it, so a spec that gains a
+part moves no other spec's target. A group target that is not `external` may be served from the
+cache, and the daily run with no cache compares it.
 
 A reusable workflow, not a composite action, for the reason docs-site.yaml's head comment
 gives: `services:` is a job-level key and a composite action's step keys do not include
@@ -204,12 +206,11 @@ Four targets build it.
 This tree's web app is `//packages/dispatch:web_dist`, `bun run build:web` on the pinned Bun (`bazel/bun/defs.bzl#bun_build`).
 The Go programs are `//packages/envoy:dispatch_e2e_binaries`: the server, the sign-in issuer, the broker, the request seeder, natsd and `connections`, in one directory (`bazel/go/static_binaries.bzl`).
 The verified GitHub job's target also takes `//packages/envoy:dispatch_e2e_verified_github_binaries`: the webhook listener, its fixturebuckets and cmd/dispatch's test binary, the test-only IAP server, built the same way ([its binaries](#verified-github-binaries)).
-The full lane's shards also take the historical web app, `//packages/dispatch:legacy_web_dist`, the build of the commit `packages/dispatch/e2e/legacy-web-dist.ts` pins (`packages/dispatch/web_build.bzl`).
+The full-lane group that runs `live-socket.e2e.ts` also takes the historical web app, the checked-in `packages/dispatch/legacy-web-dist.tgz`: the build of the commit `packages/dispatch/e2e/legacy-web-dist.ts` pins, which that file unpacks (its digest and rebuild script are `packages/dispatch/legacy-web-dist.sha256.txt` and `packages/dispatch/scripts/build-legacy-web-dist.sh`).
 Each build is data of the targets that read it. Real-stack commands use `.github/scripts/dispatch-browser-built-inputs.sh`; stub targets resolve the web build directly.
 
 One tree builds one set of these bytes, and each leg's key holds their digests as it holds those of its other data.
 The web app's entry chunk carries the constant stamp `bazel` (DISPATCH_BUILD, `packages/dispatch/BUILD.bazel#web_dist`) and not the run's commit: a stamp of the commit would make each commit's bundle other bytes, and with it each leg's key.
-The historical web app is the build of one pinned commit.
 A change that rebuilds one of them to the same bytes leaves the legs' keys as they were, since a test's key holds its inputs' digests and not the actions that made them: the build runs again and no leg runs again for it (early cutoff).
 The remote cache keeps each build, so a job reads one from it where an earlier job wrote it; jobs that start together before any of them wrote it each build it. No job uploads or downloads any of them as an artifact of the run.
 
