@@ -393,10 +393,6 @@ func (st *stepping) enterReady(t Task, step LineStep, claim string, movedBack bo
 		st.takeMerge(t, step, claim, ended)
 		return
 	}
-	if step.Phase == Merging && t.PullState == PullRequestMerged && t.PullMergedIntoIssueBase {
-		st.tellEnded(ended)
-		return
-	}
 	entry := max(highestEntry(st.s.Runs, step.Role), roleEntry(st.s.Entries, step.Role)) + 1
 	st.s.Runs = putRun(st.s.Runs, Run{Task: t.ID, Place: t.At, Role: step.Role, Claim: claim, Entry: entry, MovedBack: movedBack, Given: true})
 	if step.Role == Reviewer {

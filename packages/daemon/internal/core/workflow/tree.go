@@ -123,7 +123,7 @@ func (st *stepping) holdRetro(ti int, t Task, hold retroHold, ended Notice) {
 
 func (st *stepping) childrenHold(t Task, from Phase) bool {
 	s := st.s
-	merged := s.PullRequest.State == PullRequestMerged && !s.PullRequest.MergedIntoIssueBase
+	merged := s.PullRequest.State == PullRequestMerged
 	return len(s.OpenChildren) > 0 && openChildHolds(from) && openChildHolds(t.Line[t.At-1].Phase) && !merged &&
 		s.ChildrenWait.Start == "" && len(s.Tasks) <= 1
 }

@@ -648,7 +648,7 @@ func TestAReleaseOfAHoldWithAnOpenChildWaitsOnTheChildren(t *testing.T) {
 	})
 }
 
-const cwBackAsTesting = "goes back to testing by itself, or to %[1]s, the start it holds, if its pull request merged during the wait (a merge into another issue's branch is no merge of it)"
+const cwBackAsTesting = "goes back to testing by itself, or to %[1]s, the start it holds, if its pull request merged during the wait"
 
 func TestABackwardMoveAndASignOffOfAWaitingParentAreRefused(t *testing.T) {
 	t.Parallel()
@@ -786,43 +786,41 @@ func TestAChildHoldsTheStartOfTheStepOfItsOwnTask(t *testing.T) {
 	}
 }
 
-func TestAParentWhosePullRequestMergedIntoAnotherIssuesBranchWaitsInAwaitingChildren(t *testing.T) {
+func TestAParentWhosePullRequestMergedIntoAnotherIssuesBranchIsNotHeldForItsChildren(t *testing.T) {
 	t.Parallel()
-	t.Run("merged into another issue's branch", func(t *testing.T) {
-		t.Parallel()
+	passed := func(t *testing.T, base string) record.Issue {
+		t.Helper()
 		pool := migratedPool(t)
 		engine := testEngine(config.DesignGateRootIssues, nil)
 		cwSeedParent(t, pool, cwParent, phase.Testing, 42)
-		pr := record.PullRequest{State: record.PullRequestMerged, Issue: cwParent, Repo: "sjawhar/legion", Number: 42,
-			Branch: "legion/" + cwParent, Base: "legion/LEGION-300", MergedIntoIssueBase: true,
-			HeadSHA: "head", MergeSHA: "merge", Failing: []string{}}
-		seedPR(t, pool, pr)
+		seedPR(t, pool, record.PullRequest{State: record.PullRequestMerged, Issue: cwParent, Repo: "sjawhar/legion", Number: 42,
+			Branch: "legion/" + cwParent, Base: base, HeadSHA: "head", MergeSHA: "merge", Failing: []string{}})
 		seedMirrorChild(t, pool, cwChild, "todo", cwParent)
-
 		cwTransition(t, pool, engine, cwParent, TriggerTesterPassed, phase.Reviewing,
 			record.PhaseRow{Issue: cwParent, Role: claim.RoleTester, Verdict: "pass"}, "tested")
-
-		got := storedIssue(t, pool, cwParent)
-		if got.Phase != phase.AwaitingChildren {
-			t.Fatalf("%s after the tester's pass = %s holding %+v, want %s", cwParent, got.Phase, got.ChildrenWait, phase.AwaitingChildren)
-		}
-		if held := got.ChildrenWait != nil && got.ChildrenWait.Start == phase.Reviewing; !held {
-			t.Fatalf("%s holds %+v after the tester's pass, want the start of reviewing held", cwParent, got.ChildrenWait)
-		}
-	})
+		return storedIssue(t, pool, cwParent)
+	}
+	control := passed(t, "main")
+	if control.Phase == phase.AwaitingChildren || control.ChildrenWait != nil {
+		t.Fatalf("UNKNOWN: the control, %s merged into main, stands in %s holding %+v after the tester's pass, want no wait on its children",
+			cwParent, control.Phase, control.ChildrenWait)
+	}
+	got := passed(t, "legion/LEGION-300")
+	if got.Phase != control.Phase || got.ChildrenWait != nil {
+		t.Fatalf("%s, merged into legion/LEGION-300, stands in %s holding %+v after the tester's pass, want %s holding nothing, as the control",
+			cwParent, got.Phase, got.ChildrenWait, control.Phase)
+	}
 }
 
-func TestAReturnFromChildrenNamesNoChildWhosePullRequestMergedIntoAnotherIssuesBranch(t *testing.T) {
+func TestAReturnFromChildrenNamesEachChildWhosePullRequestMerged(t *testing.T) {
 	t.Parallel()
 	const sibling = "LEGION-210"
 	for _, tc := range []struct {
-		name           string
-		stacked        bool
-		named, unnamed []string
+		name string
+		base string
 	}{
-		{name: "one merged into main and one into another issue's branch", stacked: true,
-			named: []string{cwChild, "sjawhar/legion#43"}, unnamed: []string{sibling, "sjawhar/legion#44"}},
-		{name: "both merged into main", named: []string{cwChild, "sjawhar/legion#43", sibling, "sjawhar/legion#44"}},
+		{name: "one merged into main and one into another issue's branch", base: "legion/" + cwChild},
+		{name: "both merged into main", base: "main"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -837,19 +835,15 @@ func TestAReturnFromChildrenNamesNoChildWhosePullRequestMergedIntoAnotherIssuesB
 			stepChild(t, pool, cwChild, phase.Done, nil)
 			stepChild(t, pool, sibling, phase.Done, nil)
 			seedChildPR(t, pool, record.PullRequestMerged)
-			pr := record.PullRequest{State: record.PullRequestMerged, Issue: sibling, Repo: "sjawhar/legion", Number: 44,
-				Branch: "legion/" + sibling, Base: "main", HeadSHA: "head-44", MergeSHA: "merge-44", Failing: []string{}}
-			if tc.stacked {
-				pr.Base, pr.MergedIntoIssueBase = "legion/"+cwChild, true
-			}
-			seedPR(t, pool, pr)
+			seedPR(t, pool, record.PullRequest{State: record.PullRequestMerged, Issue: sibling, Repo: "sjawhar/legion", Number: 44,
+				Branch: "legion/" + sibling, Base: tc.base, HeadSHA: "head-44", MergeSHA: "merge-44", Failing: []string{}})
 
 			returnsFromChildren(t, pool, engine, cwParent)
 
+			named := []string{cwChild, "sjawhar/legion#43", sibling, "sjawhar/legion#44"}
 			starts := roleStartsOf(t, pool, cwParent, claim.RoleImplementer)
-			if len(starts) != 1 || !namesInOrder(starts[0].Task, tc.named...) ||
-				slices.ContainsFunc(tc.unnamed, func(name string) bool { return strings.Contains(starts[0].Task, name) }) {
-				t.Fatalf("the implementer's starts after the return = %+v, want one whose task names %q in that order and none of %q", starts, tc.named, tc.unnamed)
+			if len(starts) != 1 || !namesInOrder(starts[0].Task, named...) {
+				t.Fatalf("the implementer's starts after the return = %+v, want one whose task names %q in that order", starts, named)
 			}
 		})
 	}

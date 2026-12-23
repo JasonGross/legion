@@ -18,38 +18,6 @@ func endChildrenFirst(hold string) string {
 
 const endChildWords = record.StatusNotTakenYet + " " + record.EndChildRule
 
-const endRootWords = "A person closes the root issue. `close_root` refuses it once its phase has started."
-
-const joinMergeWords = "This change is on no base of the issue, so do not end the issue for this merge: the change reaches the default branch only by a later merge that carries the task's branch to the default branch."
-
-type mergeEnding int
-
-const (
-	endChild mergeEnding = iota
-	endRoot
-	noEndJoin
-)
-
-func mergeEndingOf(base string, root bool) mergeEnding {
-	switch {
-	case claim.JoinedBranch(base) != base:
-		return noEndJoin
-	case root:
-		return endRoot
-	}
-	return endChild
-}
-
-func (m mergeEnding) words() string {
-	switch m {
-	case noEndJoin:
-		return joinMergeWords
-	case endRoot:
-		return endRootWords
-	}
-	return endChildWords
-}
-
 const childrenLeave = otherProjectChild + " A child you released and a child you did not release leave by the same status write. " + record.EndChildRule
 
 const otherProjectChild = "A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +

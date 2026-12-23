@@ -184,7 +184,7 @@ func aTaskVerifies(tasks []Task) bool {
 }
 
 func onMainByOwnPullRequest(t Task) bool {
-	return t.PullState == PullRequestMerged && !t.PullMergedIntoIssueBase
+	return t.PullState == PullRequestMerged
 }
 
 func onMain(t Task) bool {

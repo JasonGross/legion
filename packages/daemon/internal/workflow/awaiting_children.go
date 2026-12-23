@@ -756,7 +756,7 @@ func returnClause(r childrenReturn) string {
 	if !r.moves() {
 		return ""
 	}
-	return fmt.Sprintf(", as %s unless its pull request merged meanwhile (a merge into another issue's branch is no merge of it)", r.Back.named())
+	return fmt.Sprintf(", as %s unless its pull request merged meanwhile", r.Back.named())
 }
 
 func returnStarts(r childrenReturn) string {
@@ -768,7 +768,7 @@ func returnStarts(r childrenReturn) string {
 
 func goesBack(r childrenReturn) string {
 	if r.moves() {
-		return fmt.Sprintf("goes back to %s by itself, or to %s, the start it holds, if its pull request merged during the wait (a merge into another issue's branch is no merge of it)", r.Back.named(), r.Held.named())
+		return fmt.Sprintf("goes back to %s by itself, or to %s, the start it holds, if its pull request merged during the wait", r.Back.named(), r.Held.named())
 	}
 	return fmt.Sprintf("goes back to %s, the start it holds, by itself", r.Held.named())
 }

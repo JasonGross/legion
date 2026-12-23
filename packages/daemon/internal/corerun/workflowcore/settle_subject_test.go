@@ -66,9 +66,8 @@ func TestASettleLoadsThePullRequestOfTheTaskWaitingAtItsMergeGate(t *testing.T) 
 	if len(s.Tasks) != 1 || !workflow.WaitsAtMergeGate(s.Tasks[0]) {
 		t.Fatalf("the Settle loads the tasks %+v, want the one task default waiting at its merge's gate: this case proves nothing", s.Tasks)
 	}
-	if task := s.Tasks[0]; task.PullState != workflow.PullRequestMerged || task.PullMergedIntoIssueBase {
-		t.Errorf("the task reads its pull request %q, merged into another issue's branch %v; want merged to main", task.PullState,
-			task.PullMergedIntoIssueBase)
+	if task := s.Tasks[0]; task.PullState != workflow.PullRequestMerged {
+		t.Errorf("the task reads pull request state %q, want merged", task.PullState)
 	}
 	if pr := s.PullRequest; pr.Task != "default" || pr.Number != 42 || pr.State != workflow.PullRequestMerged || pr.Head != "h4" {
 		t.Fatalf("the Settle loads the pull request %+v, want the task default's own, #42 merged at h4", pr)
