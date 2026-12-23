@@ -64,6 +64,7 @@
     },
     "packages/dispatch": {
       "entry": [
+        "web/src/asset-sizes-in-build.ts",
         "web/src/__tests__/hold-lazy-loads.ts",
         "web/src/__tests__/hold-read-answers.ts",
         "scripts/expert-path/expert-path-timing.ts",
