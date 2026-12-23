@@ -43,6 +43,11 @@ func (e *Engine) StartStep(ctx context.Context, tx pgx.Tx, issue record.Issue, t
 	}
 	marks := owedStartMarks(owed, obligationGeneration)
 	marks.freshSession = fresh
+	if movedBack && handoff.Role != "" {
+		if err := record.RememberSendBack(ctx, tx, issue, s.pullRequestTask(), handoff.Role, from, s.walk.placePhase(), string(coreTrigger(handoff, true))); err != nil {
+			return false, err
+		}
+	}
 	return true, e.startWith(ctx, tx, s, role, record.WaitedStart{StartReport: startReport(issue, handoff, priorReportsOf(s.walk)), StartReason: reason, StepWaitFrom: from,
 		StartMovedBack: movedBack, AgentWaitEffect: agentWaitEffectOf(owed), AgentWaitSince: agentWaitSince}, marks, taskPull{})
 }
@@ -235,6 +240,20 @@ func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 	from, _, err := e.arrive(ctx, tx, &s, coreTrigger(handoff, movedBack), to, place, nil, handoff, pr, reason)
 	if err != nil {
 		return false, err
+	}
+	if movedBack {
+		// A move back a worker or the owner requested (backward) reaches here with no report, as
+		// a return the core makes on its own does; its send_back names the request's trigger.
+		sender, trigger := handoff.Role, coreTrigger(handoff, true)
+		if sender == "" && standing {
+			sender = claim.Role(left.role)
+		}
+		if handoff.Role == "" && runs.requestedBack(issue.Key, id) {
+			trigger = TriggerBackward
+		}
+		if err := record.RememberSendBack(ctx, tx, issue, s.pullRequestTask(), sender, from, to, string(trigger)); err != nil {
+			return false, err
+		}
 	}
 	switch {
 	case standing && wasNamed:
