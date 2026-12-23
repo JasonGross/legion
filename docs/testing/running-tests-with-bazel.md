@@ -32,12 +32,15 @@ In a developer run, the launcher removes directories of mise shims because the s
 Go package builds run the standard vet analyzers through rules_go's `nogo` validation; non-race builds also apply Envoy's code rules to the Envoy module.
 The supplemental vet tests, such as `//packages/envoy:go_vet_linux` and `//packages/envoy:code_rules_vet`, fail on findings from the package builds for their platform and build tags.
 `//packages/envoy:code_rules_vet_tag_sets` checks that the configured tag sets cover the Linux builds reported by `.github/scripts/go_build_tags.py`.
+On shared development boxes, use the [Envoy development recipe](../../packages/envoy/README.md#development) for a direct code-rule vet that reuses Go's build cache without hiding changes in build-excluded files.
 Each Bazel package that holds a Go file, in its own directory or in a subdirectory with no `BUILD.bazel`, or a `go_sleeps.txt`, has a `small` test `:go_sleep_test` (`packages/envoy/internal/lint/testsleep/defs.bzl`), which runs the sleep rule of the Go tests over the package's test files, whatever their build tags and module, against the package's own `go_sleeps.txt`, the list of the real-clock sleeps that stay, beside its `BUILD.bazel`; a change that removes sleeps runs `sleeplist prune -root <checkout>` (`packages/envoy/internal/lint/testsleep/sleeplist`), which lowers or deletes their lines, and commits the lists it rewrote; `//packages/envoy/internal/lint/testsleep:testsleep_test` holds every list (`//:go_sleeps_tree`) and `seed.txt` to their form and to the lists and seed at `LEGION_BASE_SHA` (pass `--repo_env=LEGION_BASE_SHA=<commit>`), ends its result with the base state and each category's lines and sleeps at the base and the head, and with no base judges the lists against the seed alone.
 
 Run `bazel run //:gazelle` whenever a Go change adds or removes a file or changes imports:
 the target `//:gazelle_test` fails on drift, and `.github/scripts/graph-checks.sh` runs `bazel/test-inventory.sh` once in each run that selects tests.
-Every package calls `all_files()` in `bazel/go/defs.bzl` to declare its own files. Gazelle's Go rules call it; hand-written BUILD files call it directly.
-A target that reads a directory tree uses a flat group declared with `workspace_sources()` at the tree's root. The group joins only the per-package filegroups for the files it reads.
+Every package calls `all_files()` in `bazel/go/defs.bzl` to declare its own files.
+Gazelle's Go rules call it; hand-written BUILD files call it directly.
+A target that reads a directory tree uses a flat group declared with `workspace_sources()` at the tree's root.
+The group joins only the per-package filegroups for the files it reads.
 Every test target declares its non-source reads in `data` (a Bun target copies its declared files into `$TEST_TMPDIR` before running, so an undeclared read fails);
 targets that cannot run sandboxed carry `tags = ["no-sandbox"]` (and `requires-network` where they pull) and still list all inputs in `data`.
 A Go test's default `test_files` are the package's `.go` files and the files under its `testdata/` directory (`bazel/go/defs.bzl`).
