@@ -16,6 +16,7 @@ import {
   inboxThreadsKey,
   myAsksKey,
   myRepliesKey,
+  projectAccessQuery,
   projectArchitectureSourcesQuery,
   projectDefaultAssigneesQuery,
   projectsQuery,
@@ -1234,7 +1235,13 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   if (event.type === "priority.updated") {
     return priorityWriteTargets(event);
   }
-  if (event.type === "project.access_changed" || event.type === "access_group.changed") {
+  if (event.type === "project.access_changed") {
+    const project = payloadString(event, "project") ?? event.project;
+    return project === undefined
+      ? []
+      : [{ exact: true, queryKey: projectAccessQuery(project).queryKey }];
+  }
+  if (event.type === "access_group.changed") {
     return [];
   }
   if (event.type === "github_repository.invalidated") {

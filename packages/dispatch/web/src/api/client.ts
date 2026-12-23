@@ -1259,6 +1259,43 @@ export class DispatchApiClient {
     return this.read("/api/v1/projects", {});
   }
 
+  getProjectAccess(project: string) {
+    return this.read("/api/v2/projects/{key}/access", { key: project });
+  }
+
+  putProjectAccess(
+    project: string,
+    input: Body<"/api/v2/projects/{key}/access", "put">,
+    bounds: WriteBounds
+  ) {
+    return this.put("/api/v2/projects/{key}/access", { key: project }, input, bounds);
+  }
+
+  addProjectAccessPerson(project: string, email: string, bounds: WriteBounds) {
+    return this.put(
+      "/api/v2/projects/{key}/access/persons/{email}",
+      { key: project, email },
+      undefined,
+      bounds
+    );
+  }
+
+  removeProjectAccessPerson(project: string, email: string, bounds: WriteBounds) {
+    return this.remove(
+      "/api/v2/projects/{key}/access/persons/{email}",
+      { key: project, email },
+      bounds
+    );
+  }
+
+  listMembers(query: Query<"/api/v2/members", "get"> = {}) {
+    return this.read("/api/v2/members", {}, query);
+  }
+
+  putMember(email: string, input: Body<"/api/v2/members/{email}", "put">, bounds: WriteBounds) {
+    return this.put("/api/v2/members/{email}", { email }, input, bounds);
+  }
+
   createProject(input: Body<"/api/v1/projects", "post">, bounds: WriteBounds) {
     return this.post("/api/v1/projects", {}, input, bounds);
   }
@@ -2212,9 +2249,8 @@ export class DispatchApiClient {
     return user;
   }
 
-  async whoAmIScopes(): Promise<string[]> {
-    const whoami = await this.read("/api/v1/whoami", {});
-    return whoami.scopes ?? [];
+  getMe() {
+    return this.read("/api/v2/me", {});
   }
 
   logout(): Promise<{ ok: true }> {
