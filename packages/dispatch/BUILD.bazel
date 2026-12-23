@@ -74,7 +74,6 @@ filegroup(
     ],
 )
 
-# Run the Inbox list and Dismissed window apart from the send matrices.
 web_test_shard(
     name = "bun_test_web_inbox",
     size = "medium",
@@ -966,6 +965,7 @@ _MULTIPROCESS_DASHBOARD_SPECS = glob(
         "e2e/github-snippet-cache.multiprocess.e2e.ts",
         "e2e/signin.multiprocess.e2e.ts",
         "e2e/two-builds.multiprocess.e2e.ts",
+        "e2e/verification-ci.multiprocess.e2e.ts",
     ],
 )
 
@@ -1035,7 +1035,6 @@ test_suite(
     tests = [":e2e_multiprocess_" + phase for phase, _, _ in _MULTIPROCESS_PHASES],
 )
 
-# keep in their bazel-bep artifact. Every merge group runs it, as it runs :e2e_multiprocess.
 bun_script_test(
     name = "e2e_verified_github",
     before = _HOST_BROWSER_BEFORE,
@@ -1056,6 +1055,7 @@ bun_script_test(
         "e2e/github-account-link.multiprocess.e2e.ts",
         "e2e/github-line-snippets.e2e.ts",
         "e2e/github-snippet-cache.multiprocess.e2e.ts",
+        "e2e/verification-ci.multiprocess.e2e.ts",
         "e2e/verified-github-shard-weights.json",
         ":e2e_harness_data",
     ],
