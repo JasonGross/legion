@@ -563,7 +563,7 @@ go_test_part(
         "-test.run",
         anchored(APPEND_COST + [
             "TestAnEditPastTheDecodeCapAnswersOverHTTP",
-            "TestTheReadRouteJudgesADocumentOfOneMebibyteInBoundedWork",
+            "TestTheReadRouteAnswersAndStopsTheJudgmentOfADocumentOfOneMebibyte",
         ]),
     ],
     check = "//packages/envoy/scripts:database_skips_check",
