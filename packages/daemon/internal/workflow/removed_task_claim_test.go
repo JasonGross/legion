@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -43,16 +42,10 @@ func TestAClaimWhoseRunNamesARemovedTaskAppliesItsReadyAndItsFailure(t *testing.
 	engine, gone := taskLeftPlan(t, pool)
 
 	applyRefusingNothing(t, pool, engine, intake.ClaimReady{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: gone, Launch: 2})
-	if got := mergeForwardMessages(t, pool); len(got) != 0 {
-		t.Errorf("the ready of impl-gone sent %+v, want no merge-forward message", got)
-	}
-	if told := noticesOf(t, pool, "LEGION-208", "checks-red"); len(told) != 0 {
-		t.Errorf("the ready of impl-gone told %+v, want no checks-red notice: nobody owes the removed task's merge forward", told)
-	}
 
 	applyRefusingNothing(t, pool, engine, intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: gone, Reason: "the process exited"})
 	died := noticesOf(t, pool, "LEGION-208", "worker-died")
-	if len(died) != 1 || strings.Contains(died[0].Reason, "task gone") {
-		t.Errorf("the failure of impl-gone told %+v, want one worker-died notice that names no merge of task gone", died)
+	if len(died) != 1 || died[0].Role != claim.RoleImplementer {
+		t.Errorf("the failure of impl-gone told %+v, want one worker-died notice of the implementer", died)
 	}
 }

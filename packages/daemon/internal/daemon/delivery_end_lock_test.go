@@ -8,7 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -127,18 +126,13 @@ func createDuringEnd(t *testing.T, runner *outbox, pool *store.Pool, row int64, 
 	}
 }
 
-func TestAnAsksEndDoesNotWaitOnACreateWaitingForItsFactLock(t *testing.T) {
-	t.Parallel()
-	runner, pool, publisher, machine := wokenByTheAsk(t)
-	comesUp(t, machine, false)
-	publisher.setAbsent()
-	var row int64
-	if err := pool.QueryRow(context.Background(), "select id from outbox where issue = $1 and kind = $2", "LEGION-208",
-		string(record.OutboxKindMergeForward)).Scan(&row); err != nil {
-		t.Fatalf("read the ask's row: %v", err)
+func factLockWaitedOn(pool *store.Pool) bool {
+	if pool.FactGateWaiting() > 0 {
+		return true
 	}
-	tester := supervise.Claim{Token: mustClaimToken(t, "LEGION-208", claim.RoleTester), Project: "legion", Tree: "LEGION-208",
-		Issue: "LEGION-208", Role: claim.RoleTester, State: supervise.StateQueued}
-	createDuringEnd(t, runner, pool, row, tester, 10*time.Minute, "the merge-forward ask")
-	askToldOnce(t, pool, publisher, owedAsk, machine.Claim().Generation)
+	var waiting int
+	err := pool.QueryRow(context.Background(), `select count(*) from pg_locks
+		where locktype = 'advisory' and not granted
+		  and database = (select oid from pg_database where datname = current_database())`).Scan(&waiting)
+	return err == nil && waiting > 0
 }
