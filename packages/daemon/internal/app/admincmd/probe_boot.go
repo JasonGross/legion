@@ -1,4 +1,4 @@
-package main
+package admincmd
 
 import (
 	"context"
@@ -9,33 +9,37 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
+
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/daemon"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
-func newProbeBootCommand(stdout, stderr io.Writer) *cobra.Command {
+func newProbeBootCommand(stdout, stderr io.Writer, revision string) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "probe-boot",
-		Short: "run a Kubernetes daemon's cluster check and worker image probe from legion.yaml, with no workflow, and exit",
-		Args:  configOnly,
+		Short: clicmd.ProbeBootShort,
+		Args:  clicmd.ConfigOnly,
 	}
-	configPath := cmd.Flags().String("config", defaultConfigPath, "path to legion.yaml")
-	cmd.RunE = runs(func(ctx context.Context, _ []string) int { return runProbeBoot(ctx, *configPath, stdout, stderr) })
+	configPath := cmd.Flags().String("config", clicmd.DefaultConfigPath, "path to legion.yaml")
+	cmd.RunE = clicmd.Runs(func(ctx context.Context, _ []string) int {
+		return runProbeBoot(ctx, *configPath, stdout, stderr, revision)
+	})
 	return cmd
 }
 
-func runProbeBoot(ctx context.Context, configPath string, stdout, stderr io.Writer) int {
+func runProbeBoot(ctx context.Context, configPath string, stdout, stderr io.Writer, revision string) int {
 	cfg, err := config.LoadForValidation(configPath, nil)
 	if err != nil {
-		printRefusal(stderr, "legion probe-boot", err)
+		redact.PrintRefusal(stderr, "legion probe-boot", err)
 		return 1
 	}
 	cfg.Revision = revision
 	log := slog.New(slog.NewJSONHandler(stderr, redact.HandlerOptions(nil)))
 	report, err := daemon.ProbeBoot(ctx, cfg, os.Environ(), log)
 	if err != nil {
-		printRefusal(stderr, "legion probe-boot", err)
+		redact.PrintRefusal(stderr, "legion probe-boot", err)
 		return 1
 	}
 	fmt.Fprintf(stdout, "probe-boot: OK project=%s image=%s model-fallback=%s capacity-waits=%d\n",

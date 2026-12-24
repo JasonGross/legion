@@ -1,18 +1,13 @@
-package main
+package admincmd
 
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"io/fs"
 	"net/http"
-	"net/http/httptest"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,90 +15,28 @@ import (
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/tlstimeout"
 	"github.com/sjawhar/envoy/tlstimeout/tlstimeouttest"
+	"github.com/sjawhar/legion/daemon/internal/app/legiontest"
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
 )
 
-const controllerBrokerToken = "broker-access-token-9f3a"
+var defaultTransport = http.DefaultTransport.(*http.Transport)
 
-type stubBroker struct {
-	url    string
-	trades atomic.Int64
-	mu     sync.Mutex
-	forms  []url.Values
-}
-
-func newStubBroker(t *testing.T, refusal string) *stubBroker {
-	return newStubBrokerFixingASession(t, refusal, "")
-}
-
-func newStubBrokerFixingASession(t *testing.T, refusal, fixed string) *stubBroker {
-	t.Helper()
-	broker := &stubBroker{}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		broker.trades.Add(1)
-		form := url.Values{}
-		if err := r.ParseForm(); err == nil {
-			form = r.PostForm
-		}
-		session := form.Get("session")
-		broker.mu.Lock()
-		broker.forms = append(broker.forms, form)
-		broker.mu.Unlock()
-		w.Header().Set("Content-Type", "application/json")
-		said, code := refusal, "invalid_grant"
-		if said == "" && fixed != "" && session != fixed {
-			said, code = "this machine's tokens name the session "+fixed, "invalid_request"
-		}
-		if said != "" {
-			w.WriteHeader(http.StatusBadRequest)
-			_ = json.NewEncoder(w).Encode(map[string]any{"error": code, "error_description": said})
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"access_token": controllerBrokerToken, "token_type": "DPoP", "expires_in": 3600,
-			"issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
-		})
-	}))
-	t.Cleanup(server.Close)
-	broker.url = server.URL
-	return broker
-}
-
-func (b *stubBroker) tradedSessions() []string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	asked := make([]string, 0, len(b.forms))
-	for _, form := range b.forms {
-		asked = append(asked, form.Get("session"))
-	}
-	return asked
-}
-
-func (b *stubBroker) tradedLauncherCredential() []string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	asked := make([]string, 0, len(b.forms))
-	for _, form := range b.forms {
-		asked = append(asked, form.Get("launcher_credential"))
-	}
-	return asked
-}
-
-func (c *operatorMachine) provesAnIdentity(broker *stubBroker) {
+func (c *operatorMachine) provesAnIdentity(broker *legiontest.StubBroker) {
 	c.t.Helper()
 	projected := filepath.Join(c.dir, "projected-token")
 	if err := os.WriteFile(projected, []byte("projected.service.account.token\n"), 0o600); err != nil {
 		c.t.Fatal(err)
 	}
-	c.t.Setenv("AGENT_SECRETS_URL", broker.url)
+	c.t.Setenv("AGENT_SECRETS_URL", broker.URL)
 	c.t.Setenv("AGENT_SECRETS_MACHINE_IDENTITY", "kubernetes")
 	c.t.Setenv("AGENT_SECRETS_MACHINE_TOKEN_FILE", projected)
 	c.t.Setenv("AGENT_SECRETS_SESSION", "legion-demo-controller")
 }
 
 func TestAControllerOnTheBrokerRouteIsHandedNoBearerPointer(t *testing.T) {
-	d := newControllerDaemon(t)
+	d := legiontest.NewControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{dispatchBroker: true})
-	broker := newStubBroker(t, "")
+	broker := legiontest.NewStubBroker(t, "")
 	c.provesAnIdentity(broker)
 	t.Setenv("DISPATCH_TOKEN", "a-person-s-dispatch-token")
 	t.Setenv("DISPATCH_TOKEN_FILE", filepath.Join(c.dir, "dispatch-token"))
@@ -122,7 +55,7 @@ func TestAControllerOnTheBrokerRouteIsHandedNoBearerPointer(t *testing.T) {
 			t.Errorf("DISPATCH_URL = %q, want the configured Dispatch", got)
 		}
 		for name, want := range map[string]string{
-			"AGENT_SECRETS_URL":                broker.url,
+			"AGENT_SECRETS_URL":                broker.URL,
 			"AGENT_SECRETS_MACHINE_IDENTITY":   "kubernetes",
 			"AGENT_SECRETS_MACHINE_TOKEN_FILE": filepath.Join(c.dir, "projected-token"),
 			"AGENT_SECRETS_SESSION":            "legion-demo-controller",
@@ -132,7 +65,7 @@ func TestAControllerOnTheBrokerRouteIsHandedNoBearerPointer(t *testing.T) {
 			}
 		}
 		for name, value := range env {
-			if strings.Contains(value, controllerBrokerToken) {
+			if strings.Contains(value, legiontest.ControllerBrokerToken) {
 				t.Errorf("%s carries the broker's access token", name)
 			}
 		}
@@ -152,30 +85,30 @@ func TestAControllerOnTheBrokerRouteIsHandedNoBearerPointer(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if strings.Contains(string(body), controllerBrokerToken) {
+		if strings.Contains(string(body), legiontest.ControllerBrokerToken) {
 			t.Errorf("%s holds the broker's access token", path)
 		}
 		return nil
 	}); err != nil {
 		t.Fatalf("walk the state directory: %v", err)
 	}
-	if trades := broker.trades.Load(); trades != 1 {
+	if trades := broker.Trades.Load(); trades != 1 {
 		t.Errorf("the start made %d trades, want the one that proves this machine can hold a credential", trades)
 	}
-	asked := broker.tradedSessions()
+	asked := broker.TradedSessions()
 	if len(asked) != 1 || !strings.HasPrefix(asked[0], "legion-controller-start-") || asked[0] == "legion-demo-controller" {
 		t.Errorf("the check traded under %q, want one name of its own beginning legion-controller-start-", asked)
 	}
-	if declined := broker.tradedLauncherCredential(); len(declined) != 1 || declined[0] != "false" {
+	if declined := broker.TradedLauncherCredential(); len(declined) != 1 || declined[0] != "false" {
 		t.Errorf("the check's trade sent launcher_credential %q, want one trade sending \"false\"", declined)
 	}
 }
 
 //nolint:paralleltest // it sets environment variables of the whole process (operatorMachine.provesAnIdentity); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestAnEntryThatFixesASessionRefusesTheControllerStart(t *testing.T) {
-	d := newControllerDaemon(t)
+	d := legiontest.NewControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{dispatchBroker: true})
-	c.provesAnIdentity(newStubBrokerFixingASession(t, "", "legion-demo-controller"))
+	c.provesAnIdentity(legiontest.NewStubBrokerFixingASession(t, "", "legion-demo-controller"))
 
 	c.refused("tokens name the session legion-demo-controller")
 	c.wantNoSecretRequest()
@@ -186,9 +119,9 @@ func TestAnEntryThatFixesASessionRefusesTheControllerStart(t *testing.T) {
 
 //nolint:paralleltest // it sets environment variables of the whole process (operatorMachine.provesAnIdentity); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestAnOperatorsWrittenTokenDoesNotShadowTheControllersBrokerRoute(t *testing.T) {
-	d := newControllerDaemon(t)
+	d := legiontest.NewControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{dispatchBroker: true})
-	c.provesAnIdentity(newStubBroker(t, ""))
+	c.provesAnIdentity(legiontest.NewStubBroker(t, ""))
 	configDir := filepath.Join(c.home, ".config", "legion")
 	if err := os.MkdirAll(configDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -219,9 +152,9 @@ func TestAnOperatorsWrittenTokenDoesNotShadowTheControllersBrokerRoute(t *testin
 
 //nolint:paralleltest // it sets environment variables of the whole process (operatorMachine.provesAnIdentity); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestABrokerThatRefusesThisMachineRefusesTheStartBeforeTheMint(t *testing.T) {
-	d := newControllerDaemon(t)
+	d := legiontest.NewControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{dispatchBroker: true})
-	c.provesAnIdentity(newStubBroker(t, "the fleet is listed with no session of its own, so the request names one"))
+	c.provesAnIdentity(legiontest.NewStubBroker(t, "the fleet is listed with no session of its own, so the request names one"))
 
 	c.refused("is listed with no session of its own")
 	c.wantNoSecretRequest()
@@ -256,22 +189,22 @@ func TestControllerStartPrintsNoPartOfTheBrokerURLCredential(t *testing.T) {
 		{"none, the broker mints", func(stub string) string { return stub }, "", 0, "is this machine's own: ", 1, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			d := newControllerDaemon(t)
+			d := legiontest.NewControllerDaemon(t)
 			c := newControllerStart(t, d, controllerOptions{dispatchBroker: true})
-			broker := newStubBroker(t, row.refusal)
+			broker := legiontest.NewStubBroker(t, row.refusal)
 			c.provesAnIdentity(broker)
-			address := row.address(broker.url)
+			address := row.address(broker.URL)
 			t.Setenv("AGENT_SECRETS_URL", address)
 
 			code, out, errb := c.run()
 			if code != row.code {
 				t.Fatalf("legion controller start = %d, want %d; stderr %q", code, row.code, errb)
 			}
-			if got := broker.trades.Load(); got != row.trades {
+			if got := broker.Trades.Load(); got != row.trades {
 				t.Errorf("the stub broker saw %d trades, want %d: the trade goes to the address as configured", got, row.trades)
 			}
 			shown := cipheraddr.New(address).String()
-			if address == broker.url && shown != address {
+			if address == broker.URL && shown != address {
 				t.Fatalf("cipheraddr prints the clean address %q as %q", address, shown)
 			}
 			if !strings.Contains(errb, row.named+shown) {
@@ -305,9 +238,9 @@ func TestControllerStartsBrokerTradeRecordsATLSHandshakeTimeout(t *testing.T) {
 	t.Setenv("AGENT_SECRETS_MACHINE_IDENTITY", "kubernetes")
 	t.Setenv("AGENT_SECRETS_MACHINE_TOKEN_FILE", projected)
 	t.Setenv("AGENT_SECRETS_SESSION", "legion-demo-controller")
-	stamps, bound := tlsTimeoutStampDir, tlsTimeoutBound
-	tlsTimeoutStampDir, tlsTimeoutBound = filepath.Join(t.TempDir(), "stamps"), time.Second
-	t.Cleanup(func() { tlsTimeoutStampDir, tlsTimeoutBound = stamps, bound })
+	stamps, bound := clicmd.TLSTimeoutStampDir, clicmd.TLSTimeoutBound
+	clicmd.TLSTimeoutStampDir, clicmd.TLSTimeoutBound = filepath.Join(t.TempDir(), "stamps"), time.Second
+	t.Cleanup(func() { clicmd.TLSTimeoutStampDir, clicmd.TLSTimeoutBound = stamps, bound })
 	t.Cleanup(func() { cipherclient.SetTransport(nil) })
 	handshake := defaultTransport.TLSHandshakeTimeout
 	defaultTransport.TLSHandshakeTimeout = 100 * time.Millisecond
@@ -331,9 +264,9 @@ func TestControllerStartsBrokerTradeRecordsATLSHandshakeTimeout(t *testing.T) {
 }
 
 func TestABrokerRouteWithNoBrokerRefusesTheStart(t *testing.T) {
-	d := newControllerDaemon(t)
+	d := legiontest.NewControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{dispatchBroker: true})
-	c.provesAnIdentity(newStubBroker(t, ""))
+	c.provesAnIdentity(legiontest.NewStubBroker(t, ""))
 	t.Setenv("AGENT_SECRETS_URL", "")
 
 	c.refused("must name the secrets broker it proves it to")
@@ -341,7 +274,7 @@ func TestABrokerRouteWithNoBrokerRefusesTheStart(t *testing.T) {
 }
 
 func TestABrokerRouteOnAMachineThatProvesNothingRefusesTheStart(t *testing.T) {
-	d := newControllerDaemon(t)
+	d := legiontest.NewControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{dispatchBroker: true})
 	t.Setenv("AGENT_SECRETS_MACHINE_IDENTITY", "")
 
@@ -351,9 +284,9 @@ func TestABrokerRouteOnAMachineThatProvesNothingRefusesTheStart(t *testing.T) {
 
 //nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestADispatchURLWithNoCredentialRefusesTheStart(t *testing.T) {
-	d := newControllerDaemon(t)
+	d := legiontest.NewControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{lines: []string{
-		"project: " + controllerProject, "daemon_url: " + d.url, "operator_token_file: ./operator-token",
+		"project: " + legiontest.ControllerProject, "daemon_url: " + d.URL, "operator_token_file: ./operator-token",
 		"envoy_url: http://envoy.test:9020", "nats_urls: [nats://a:4222]",
 		"dispatch_url: https://dispatch.test",
 	}})

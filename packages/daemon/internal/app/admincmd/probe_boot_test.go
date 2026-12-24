@@ -1,4 +1,4 @@
-package main
+package admincmd
 
 import (
 	"bytes"
@@ -13,13 +13,14 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/app/legiontest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 )
 
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestProbeBootRefusesAClusterWithoutAgentSandboxAndRunsNoKeyCommand(t *testing.T) {
-	legionState(t)
+	legiontest.LegionState(t)
 	var mu sync.Mutex
 	var requested []string
 	apiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -31,7 +32,7 @@ func TestProbeBootRefusesAClusterWithoutAgentSandboxAndRunsNoKeyCommand(t *testi
 		_ = json.NewEncoder(w).Encode(map[string]any{"kind": "Status", "apiVersion": "v1", "status": "Failure", "reason": "NotFound", "code": 404})
 	}))
 	defer apiServer.Close()
-	config := kubernetesCheckConfig(t, "")
+	config := legiontest.KubernetesCheckConfig(t, "")
 	dir := filepath.Dir(config)
 	marker := filepath.Join(dir, "private-key-command-ran")
 	body, err := os.ReadFile(config)
@@ -72,18 +73,18 @@ func TestProbeBootRefusesAClusterWithoutAgentSandboxAndRunsNoKeyCommand(t *testi
 	}
 }
 
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestProbeBootRefusesAHooksMissingOrEmptyPromptFile(t *testing.T) {
-	legionState(t)
+	legiontest.LegionState(t)
 	for _, tc := range []struct {
 		name, extra, file, key string
 		empty                  bool
 	}{
-		{"a hook's missing file", hookNaming("stuck.md"), "stuck.md", "hook stuck prompt_file", false},
-		{"a hook's empty file", hookNaming("stuck.md"), "stuck.md", "hook stuck prompt_file", true},
+		{"a hook's missing file", legiontest.HookNaming("stuck.md"), "stuck.md", "hook stuck prompt_file", false},
+		{"a hook's empty file", legiontest.HookNaming("stuck.md"), "stuck.md", "hook stuck prompt_file", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			config := kubernetesCheckConfig(t, tc.extra)
+			config := legiontest.KubernetesCheckConfig(t, tc.extra)
 			path := filepath.Join(filepath.Dir(config), tc.file)
 			want := tc.key + " " + path + " could not be read: open " + path + ": no such file or directory"
 			if tc.empty {
@@ -101,11 +102,11 @@ func TestProbeBootRefusesAHooksMissingOrEmptyPromptFile(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestProbeBootWritesARefusalWithNoUserNameOfTheURLItFailedToRead(t *testing.T) {
-	legionState(t)
+	legiontest.LegionState(t)
 	address := testport.Refused(t)
-	config := kubernetesCheckConfig(t, "")
+	config := legiontest.KubernetesCheckConfig(t, "")
 	const user = "legion-reader"
 	kubeconfig := "apiVersion: v1\nkind: Config\n" +
 		"clusters: [{name: example, cluster: {server: \"http://" + user + "@" + address + "\"}}]\n" +

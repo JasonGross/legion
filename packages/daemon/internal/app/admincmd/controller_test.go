@@ -1,4 +1,4 @@
-package main
+package admincmd
 
 import (
 	"bytes"
@@ -7,10 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"maps"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -21,16 +19,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/app/legiontest"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
-	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/controller"
 	"github.com/sjawhar/legion/daemon/internal/daemon"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
@@ -41,260 +35,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-const (
-	controllerProject       = "demo"
-	controllerOperatorToken = "op-tok-7f3a"
-)
-
-type memoryController struct {
-	mu     sync.Mutex
-	record controller.Record
-	minted [][]byte
-}
-
-func (m *memoryController) mint(hash []byte) uint64 {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.record = controller.Record{Generation: m.record.Generation + 1, CapabilityHash: hash}
-	m.minted = append(m.minted, hash)
-	return m.record.Generation
-}
-
-func (m *memoryController) MintControllerThen(_ context.Context, _ string, hash []byte, onCommit func(generation uint64)) (uint64, error) {
-	if onCommit == nil {
-		return 0, errors.New("a controller mint needs its commit hook")
-	}
-	generation := m.mint(hash)
-	onCommit(generation)
-	return generation, nil
-}
-
-func (m *memoryController) Controller(context.Context, string) (controller.Record, bool, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.record, m.record.Generation != 0, nil
-}
-
-func (m *memoryController) RegisterController(_ context.Context, _ string, generation uint64, session string, secretHash []byte, at time.Time, pluginContract int) (bool, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if generation != m.record.Generation {
-		return false, nil
-	}
-	m.record.Session, m.record.SecretHash, m.record.RegisteredAt, m.record.PluginContract = session, secretHash, at, pluginContract
-	return true, nil
-}
-
-type statusWrites struct {
-	dispatch.Client
-	mu        sync.Mutex
-	writes    []string
-	sequences []int64
-	lastSeq   map[string]int64
-	t         testing.TB
-}
-
-func (s *statusWrites) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
-	return dispatchtest.NoStoredEvents(s.t, "statusWrites", key, id)
-}
-
-func statusWritesAtTheirReadings(t testing.TB) *statusWrites {
-	return &statusWrites{t: t, lastSeq: map[string]int64{"LEGSMOKE-3": 5, "DEMO-1": 3}}
-}
-
-func (s *statusWrites) standsAt(issue string, lastSeq int64) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.lastSeq == nil {
-		s.lastSeq = map[string]int64{}
-	}
-	s.lastSeq[issue] = lastSeq
-}
-
-func (s *statusWrites) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	at, ok := s.lastSeq[key]
-	if !ok {
-		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusNotFound, Code: dispatch.IssueNotFound, Message: "issue not found"}
-	}
-	return dispatch.Issue{Key: key, LastSeq: at}, nil
-}
-
-func (s *statusWrites) SetStatusAtKeyed(_ context.Context, reading dispatch.Issue, status, _ string) (dispatch.Issue, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if at := s.lastSeq[reading.Key]; reading.LastSeq != at {
-		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusConflict, Code: "ISSUE_CHANGED", Message: "the issue changed since the sequence you read"}
-	}
-	s.writes = append(s.writes, reading.Key+"="+status)
-	s.sequences = append(s.sequences, reading.LastSeq)
-	return dispatch.Issue{}, nil
-}
-
-func (s *statusWrites) SetStatusMarked(ctx context.Context, reading dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
-	return s.SetStatusAt(ctx, reading, status)
-}
-
-type controllerDaemon struct {
-	t          *testing.T
-	url        string
-	port       int
-	controller *memoryController
-	dispatch   *statusWrites
-
-	mu   sync.Mutex
-	seen []seenRequest
-}
-
-func newControllerDaemon(t *testing.T) *controllerDaemon {
-	return newControllerDaemonGated(t, config.DesignGateRootIssues.Steps())
-}
-
-func newControllerDaemonGated(t *testing.T, steps []record.DesignStep) *controllerDaemon {
-	return newControllerDaemonWithOptions(t, controllerDaemonOptions{steps: steps})
-}
-
-func newControllerDaemonWithTokens(t *testing.T, tokens appauth.Source) *controllerDaemon {
-	return newControllerDaemonWithOptions(t, controllerDaemonOptions{steps: config.DesignGateRootIssues.Steps(), tokens: tokens,
-		repos: []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion"), ghrepo.MustParse("acme/widgets")}})
-}
-
-type controllerDaemonOptions struct {
-	steps                []record.DesignStep
-	tokens               appauth.Source
-	repos                []ghrepo.Repository
-	renames              ghrepo.Renames
-	repositories         []string
-	rawStateBody         string
-	stateStatus          int
-	controllerRepository func(ctx context.Context) (api.ControllerRepository, error)
-}
-
-func servesOneOf(repos []ghrepo.Repository) func(ghrepo.Repository) bool {
-	return func(repo ghrepo.Repository) bool {
-		return slices.ContainsFunc(repos, func(served ghrepo.Repository) bool { return strings.EqualFold(served.String(), repo.String()) })
-	}
-}
-
-type fakeTx struct{}
-
-func (fakeTx) Begin(context.Context) (pgx.Tx, error) { return fakeTx{}, nil }
-func (fakeTx) Commit(context.Context) error          { return nil }
-func (fakeTx) Rollback(context.Context) error        { return nil }
-func (fakeTx) CopyFrom(context.Context, pgx.Identifier, []string, pgx.CopyFromSource) (int64, error) {
-	return 0, errors.New("unexpected copy")
-}
-func (fakeTx) SendBatch(context.Context, *pgx.Batch) pgx.BatchResults { return nil }
-func (fakeTx) LargeObjects() pgx.LargeObjects                         { return pgx.LargeObjects{} }
-func (fakeTx) Prepare(context.Context, string, string) (*pgconn.StatementDescription, error) {
-	return nil, errors.New("unexpected prepare")
-}
-
-func (fakeTx) Exec(_ context.Context, sql string, _ ...any) (pgconn.CommandTag, error) {
-	if strings.HasPrefix(sql, "set local statement_timeout = ") {
-		return pgconn.CommandTag{}, nil
-	}
-	return pgconn.CommandTag{}, errors.New("unexpected exec: " + sql)
-}
-func (fakeTx) Query(context.Context, string, ...any) (pgx.Rows, error) {
-	return nil, errors.New("unexpected query")
-}
-func (fakeTx) QueryRow(context.Context, string, ...any) pgx.Row { return nil }
-func (fakeTx) Conn() *pgx.Conn                                  { return nil }
-
-type fixedStateTransactions struct{}
-
-func (fixedStateTransactions) BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error) {
-	return fakeTx{}, nil
-}
-
-type fixedStateSource struct{ repositories []string }
-
-func (f fixedStateSource) State(context.Context, pgx.Tx) (api.State, []supervise.Claim, error) {
-	repos := f.repositories
-	if repos == nil {
-		repos = []string{"acme/widgets"}
-	}
-	live := make([]api.LiveRepositoryView, len(repos))
-	for i, repo := range repos {
-		live[i] = api.LiveRepositoryView{Repo: repo, Apps: &api.AppInstallationsView{Implement: true, Review: true}}
-	}
-	return api.State{Repositories: api.RepositoriesView{Live: live}}, nil, nil
-}
-
-func (f fixedStateSource) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (api.State, []supervise.Claim, error) {
-	return f.State(ctx, tx)
-}
-
-func (fixedStateSource) ObservedState(context.Context, pgx.Tx) (api.State, []supervise.Claim, error) {
-	return api.State{}, nil, nil
-}
-
-func (fixedStateSource) Claim(context.Context, pgx.Tx, legionclaim.Token) (supervise.Claim, bool, error) {
-	return supervise.Claim{}, false, nil
-}
-
-func newControllerDaemonWithOptions(t *testing.T, opts controllerDaemonOptions) *controllerDaemon {
-	t.Helper()
-	d := &controllerDaemon{t: t, controller: &memoryController{}, dispatch: statusWritesAtTheirReadings(t)}
-	handler := api.NewServer("127.0.0.1", 0, api.Options{
-		Project: controllerProject, OperatorToken: controllerOperatorToken, Controller: d.controller,
-		Steps: opts.steps, Dispatch: d.dispatch, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
-		ControllerRepository: opts.controllerRepository,
-		Tokens:               opts.tokens, Served: servesOneOf(opts.repos), RepositoryRenames: opts.renames,
-		State: fixedStateSource{repositories: opts.repositories}, StateTransactions: fixedStateTransactions{},
-	}).Handler
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			t.Errorf("read the request body: %v", err)
-		}
-		r.Body = io.NopCloser(bytes.NewReader(body))
-		recorder := httptest.NewRecorder()
-		handler.ServeHTTP(recorder, r)
-		code, answer := recorder.Code, recorder.Body.Bytes()
-		if r.Method == http.MethodGet && r.URL.Path == "/legion/v1/state" {
-			if opts.rawStateBody != "" {
-				answer = []byte(opts.rawStateBody)
-			}
-			if opts.stateStatus != 0 {
-				code = opts.stateStatus
-			}
-		}
-		d.mu.Lock()
-		d.seen = append(d.seen, seenRequest{
-			method: r.Method, path: r.URL.Path, authorization: r.Header.Get("Authorization"),
-			contentType: r.Header.Get("Content-Type"), body: body, status: code, answer: answer,
-		})
-		d.mu.Unlock()
-		for name, values := range recorder.Header() {
-			w.Header()[name] = values
-		}
-		w.WriteHeader(code)
-		_, _ = w.Write(answer)
-	}))
-	t.Cleanup(server.Close)
-	d.url = server.URL
-	d.port = server.Listener.Addr().(*net.TCPAddr).Port
-	return d
-}
-
-func (d *controllerDaemon) requests() []seenRequest {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return slices.Clone(d.seen)
-}
-
 type operatorMachine struct {
 	t          *testing.T
-	daemon     *controllerDaemon
+	daemon     *legiontest.ControllerDaemon
 	dir, home  string
 	config     string
 	tokenFile  string
@@ -320,19 +68,19 @@ func dispatchCredentialLine(broker bool) string {
 	return "dispatch_token_file: ./dispatch-token"
 }
 
-func newControllerStart(t *testing.T, d *controllerDaemon, opts controllerOptions) *operatorMachine {
+func newControllerStart(t *testing.T, d *legiontest.ControllerDaemon, opts controllerOptions) *operatorMachine {
 	t.Helper()
 	dir, home, record := t.TempDir(), t.TempDir(), t.TempDir()
 	c := &operatorMachine{
 		t: t, daemon: d, dir: dir, home: home, record: record,
 		config:     filepath.Join(dir, "controller.yaml"),
 		tokenFile:  filepath.Join(dir, "operator-token"),
-		defaultDir: filepath.Join(home, ".local", "state", "legion", controllerProject+"-controller"),
+		defaultDir: filepath.Join(home, ".local", "state", "legion", legiontest.ControllerProject+"-controller"),
 	}
 	if !opts.omitToken {
 		contents := opts.tokenContents
 		if contents == "" {
-			contents = controllerOperatorToken + "\n"
+			contents = legiontest.ControllerOperatorToken + "\n"
 		}
 		mode := opts.tokenMode
 		if mode == 0 {
@@ -347,8 +95,8 @@ func newControllerStart(t *testing.T, d *controllerDaemon, opts controllerOption
 	lines := opts.lines
 	if lines == nil {
 		lines = []string{
-			"project: " + controllerProject,
-			"daemon_url: " + d.url,
+			"project: " + legiontest.ControllerProject,
+			"daemon_url: " + d.URL,
 			"operator_token_file: ./operator-token",
 			"envoy_url: http://envoy.test:9020",
 			"envoy_token_file: envoy-token",
@@ -505,7 +253,7 @@ func (c *operatorMachine) run(extra ...string) (int, string, string) {
 	var out, errb bytes.Buffer
 	code := run(context.Background(), append([]string{"legion", "controller", "start", "--config", c.config}, extra...), &out, &errb)
 	for name, stream := range map[string]string{"stdout": out.String(), "stderr": errb.String()} {
-		if strings.Contains(stream, controllerOperatorToken) {
+		if strings.Contains(stream, legiontest.ControllerOperatorToken) {
 			c.t.Fatalf("legion controller start printed the operator token on %s: %q", name, stream)
 		}
 	}
@@ -568,15 +316,15 @@ func readEnv(t *testing.T, path string) map[string]string {
 
 func (c *operatorMachine) wantNoSecretRequest() {
 	c.t.Helper()
-	if requests := c.daemon.requests(); len(requests) != 0 {
-		c.t.Fatalf("%d requests reached the daemon, want none: first %s %s", len(requests), requests[0].method, requests[0].path)
+	if requests := c.daemon.Requests(); len(requests) != 0 {
+		c.t.Fatalf("%d requests reached the daemon, want none: first %s %s", len(requests), requests[0].Method, requests[0].Path)
 	}
 }
 
 func (c *operatorMachine) wantNoMintRequest() {
 	c.t.Helper()
-	for _, r := range c.daemon.requests() {
-		if r.method == http.MethodPost && r.path == "/legion/v1/controller/secret" {
+	for _, r := range c.daemon.Requests() {
+		if r.Method == http.MethodPost && r.Path == "/legion/v1/controller/secret" {
 			c.t.Fatalf("a POST /legion/v1/controller/secret reached the daemon, want none")
 		}
 	}
@@ -603,30 +351,30 @@ func modeOf(t *testing.T, path string) os.FileMode {
 
 //nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartFetchesTheSecretWithTheOperatorBearer(t *testing.T) {
-	d := newControllerDaemon(t)
+	d := legiontest.NewControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{})
 	if code, _, errb := c.run(); code != 0 {
 		t.Fatalf("legion controller start = %d, stderr %q", code, errb)
 	}
-	requests := d.requests()
+	requests := d.Requests()
 	if len(requests) != 3 {
 		t.Fatalf("%d requests reached the daemon, want the state read, the secret request, and the github-credential fetch", len(requests))
 	}
 	state := requests[0]
-	if state.method != http.MethodGet || state.path != "/legion/v1/state" || state.authorization != "Bearer "+controllerOperatorToken || state.status != http.StatusOK {
-		t.Fatalf("state request = %s %s auth %q → %d, want a GET with the operator bearer", state.method, state.path, state.authorization, state.status)
+	if state.Method != http.MethodGet || state.Path != "/legion/v1/state" || state.Authorization != "Bearer "+legiontest.ControllerOperatorToken || state.Status != http.StatusOK {
+		t.Fatalf("state request = %s %s auth %q → %d, want a GET with the operator bearer", state.Method, state.Path, state.Authorization, state.Status)
 	}
 	got := requests[1]
-	if got.method != http.MethodPost || got.path != "/legion/v1/controller/secret" ||
-		got.authorization != "Bearer "+controllerOperatorToken || got.contentType != "application/json" ||
-		string(got.body) != fmt.Sprintf(`{"pluginContract":%d}`, api.DaemonAPIVersion()) || got.status != http.StatusOK {
-		t.Fatalf("secret request = %s %s auth %q type %q body %q → %d", got.method, got.path, got.authorization, got.contentType, got.body, got.status)
+	if got.Method != http.MethodPost || got.Path != "/legion/v1/controller/secret" ||
+		got.Authorization != "Bearer "+legiontest.ControllerOperatorToken || got.ContentType != "application/json" ||
+		string(got.Body) != fmt.Sprintf(`{"pluginContract":%d}`, api.DaemonAPIVersion()) || got.Status != http.StatusOK {
+		t.Fatalf("secret request = %s %s auth %q type %q body %q → %d", got.Method, got.Path, got.Authorization, got.ContentType, got.Body, got.Status)
 	}
 }
 
 //nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartWritesTheSecretAndTheControllersFilesUnderTheStateDirectory(t *testing.T) {
-	d := newControllerDaemon(t)
+	d := legiontest.NewControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{})
 	if code, _, errb := c.run(); code != 0 {
 		t.Fatalf("legion controller start = %d, stderr %q", code, errb)
@@ -636,7 +384,7 @@ func TestControllerStartWritesTheSecretAndTheControllersFilesUnderTheStateDirect
 	if err != nil {
 		t.Fatalf("read the secret file: %v", err)
 	}
-	if sum := sha256.Sum256(secret); len(d.controller.minted) != 1 || !bytes.Equal(d.controller.minted[0], sum[:]) {
+	if sum := sha256.Sum256(secret); len(d.Controller.Minted) != 1 || !bytes.Equal(d.Controller.Minted[0], sum[:]) {
 		t.Fatalf("the secret file does not hold the capability the daemon minted")
 	}
 	if got := modeOf(t, secretFile); got != 0o600 {
@@ -660,7 +408,7 @@ func TestControllerStartWritesTheSecretAndTheControllersFilesUnderTheStateDirect
 
 //nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartLaunchesOhMyPiWithTheSharedControllerEnvironment(t *testing.T) {
-	d := newControllerDaemon(t)
+	d := legiontest.NewControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{})
 	baseline := map[string]string{}
 	for _, entry := range os.Environ() {
@@ -703,7 +451,7 @@ func TestControllerStartLaunchesOhMyPiWithTheSharedControllerEnvironment(t *test
 		"LEGION_CONTROLLER":               "1",
 		"LEGION_ROLE":                     "controller",
 		"LEGION_ROLE_PROFILE":             "rebuilt",
-		"LEGION_DAEMON_URL":               d.url,
+		"LEGION_DAEMON_URL":               d.URL,
 		"LEGION_PROJECT":                  "demo",
 		"LEGION_STATE_DIR":                c.defaultDir,
 		"ENVOY_NATS_URL":                  "nats://a:4222,nats://b:4222",
@@ -754,14 +502,14 @@ func TestControllerStartLaunchesOhMyPiWithTheSharedControllerEnvironment(t *test
 	wantProbe := fmt.Sprintf("[legion] checking the controller's Oh My Pi (env (1 argument, not shown) %s) in %s before the daemon mints a capability\n",
 		shellprefix.Word(filepath.Join(c.record, "omp")), filepath.Join(c.defaultDir, "controller"))
 	wantNoApp := "[legion] the daemon has no GitHub App to act as; the controller's gh acts as nobody\n"
-	wantLog := fmt.Sprintf("[legion] starting the controller for demo against %s; state in %s\n", d.url, c.defaultDir)
+	wantLog := fmt.Sprintf("[legion] starting the controller for demo against %s; state in %s\n", d.URL, c.defaultDir)
 	if errb != wantProbe+wantNoApp+wantLog {
 		t.Errorf("stderr = %q, want %q", errb, wantProbe+wantNoApp+wantLog)
 	}
 }
 
 func TestControllerStartUnderMiseKeepsTheLauncherDirectoryFirstOnOhMyPisPath(t *testing.T) {
-	d := newControllerDaemon(t)
+	d := legiontest.NewControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{})
 	const tool = "github:sjawhar/oh-my-pi@18.1.21"
 	scratch := t.TempDir()
@@ -808,7 +556,7 @@ exit 64
 }
 
 func TestOverlappingControllerStartsEachKeepTheirOwnPromptFile(t *testing.T) {
-	d := newControllerDaemon(t)
+	d := legiontest.NewControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{})
 	release := filepath.Join(t.TempDir(), "release")
 	t.Setenv("LEGION_TEST_HOLD", release)
@@ -858,7 +606,7 @@ func TestControllerStartTellsTheControllerTheDaemonsGatedSteps(t *testing.T) {
 		{"off", config.DesignGateOff.Steps()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			d := newControllerDaemonGated(t, tc.steps)
+			d := legiontest.NewControllerDaemonGated(t, tc.steps)
 			c := newControllerStart(t, d, controllerOptions{})
 			if code, _, errb := c.run(); code != 0 {
 				t.Fatalf("legion controller start = %d, stderr %q", code, errb)
@@ -891,8 +639,8 @@ func TestControllerStartComposesTheRepositoryRoleFileTheDaemonAnswers(t *testing
 	} {
 		t.Run("a daemon that answers a file whose mode is "+tc.mode, func(t *testing.T) {
 			file := "---\nmode: " + tc.mode + "\n---\nthe controller's repository file\n"
-			d := newControllerDaemonWithOptions(t, controllerDaemonOptions{steps: steps,
-				controllerRepository: func(context.Context) (api.ControllerRepository, error) {
+			d := legiontest.NewControllerDaemonWithOptions(t, legiontest.ControllerDaemonOptions{Steps: steps,
+				ControllerRepository: func(context.Context) (api.ControllerRepository, error) {
 					return api.ControllerRepository{Role: file, Skills: skills}, nil
 				}})
 			c := newControllerStart(t, d, controllerOptions{})
@@ -945,7 +693,7 @@ func TestControllerStartComposesTheRepositoryRoleFileTheDaemonAnswers(t *testing
 		})
 	}
 	t.Run("a daemon that answers none", func(t *testing.T) {
-		c := newControllerStart(t, newControllerDaemonGated(t, steps), controllerOptions{})
+		c := newControllerStart(t, legiontest.NewControllerDaemonGated(t, steps), controllerOptions{})
 		if code, _, errb := c.run(); code != 0 {
 			t.Fatalf("legion controller start = %d, stderr %q", code, errb)
 		}
@@ -959,9 +707,9 @@ func TestControllerStartComposesTheRepositoryRoleFileTheDaemonAnswers(t *testing
 func TestControllerStartsAddressingGainsTheReachItsAppGives(t *testing.T) {
 	tokens := newControllerCredentialTokens("ghs_first")
 	tokens.installOn("acme", "example-org")
-	d := newControllerDaemonWithOptions(t, controllerDaemonOptions{
-		steps: config.DesignGateOff.Steps(), tokens: tokens,
-		repos: []ghrepo.Repository{ghrepo.MustParse("acme/widgets")}, repositories: []string{"acme/widgets"},
+	d := legiontest.NewControllerDaemonWithOptions(t, legiontest.ControllerDaemonOptions{
+		Steps: config.DesignGateOff.Steps(), Tokens: tokens,
+		Repos: []ghrepo.Repository{ghrepo.MustParse("acme/widgets")}, Repositories: []string{"acme/widgets"},
 	})
 	c := newControllerStart(t, d, controllerOptions{})
 	if code, _, errb := c.run(); code != 0 {
@@ -983,11 +731,11 @@ func TestControllerStartsAddressingNamesNeitherARenameAliasNorAnOwnerItsGhHoldsN
 	tokens := newControllerCredentialTokens("ghs_first")
 	tokens.installOn("acme", "cybermonklabs")
 	tokens.refuse("acme")
-	d := newControllerDaemonWithOptions(t, controllerDaemonOptions{
-		steps: config.DesignGateOff.Steps(), tokens: tokens,
-		repos:        []ghrepo.Repository{ghrepo.MustParse("cybermonklabs/legion")},
-		renames:      ghrepo.MustRenames(ghrepo.MustRename("sjawhar/legion", "cybermonklabs/legion")),
-		repositories: []string{"cybermonklabs/legion"},
+	d := legiontest.NewControllerDaemonWithOptions(t, legiontest.ControllerDaemonOptions{
+		Steps: config.DesignGateOff.Steps(), Tokens: tokens,
+		Repos:        []ghrepo.Repository{ghrepo.MustParse("cybermonklabs/legion")},
+		Renames:      ghrepo.MustRenames(ghrepo.MustRename("sjawhar/legion", "cybermonklabs/legion")),
+		Repositories: []string{"cybermonklabs/legion"},
 	})
 	c := newControllerStart(t, d, controllerOptions{})
 	if code, _, errb := c.run(); code != 0 {
@@ -995,10 +743,10 @@ func TestControllerStartsAddressingNamesNeitherARenameAliasNorAnOwnerItsGhHoldsN
 	}
 
 	var answer api.ControllerCredentialResponse
-	for _, request := range d.requests() {
-		if request.path == "/legion/v1/controller/github-credential" {
-			if err := json.Unmarshal(request.answer, &answer); err != nil {
-				t.Fatalf("decode the daemon's answer %s: %v", request.answer, err)
+	for _, request := range d.Requests() {
+		if request.Path == "/legion/v1/controller/github-credential" {
+			if err := json.Unmarshal(request.Answer, &answer); err != nil {
+				t.Fatalf("decode the daemon's answer %s: %v", request.Answer, err)
 			}
 		}
 	}
@@ -1045,21 +793,21 @@ func TestControllerStartsAddressingNamesNeitherARenameAliasNorAnOwnerItsGhHoldsN
 func TestControllerStartRefusesAnUnusableRepositoriesBlock(t *testing.T) {
 	for _, tc := range []struct {
 		name string
-		opts controllerDaemonOptions
+		opts legiontest.ControllerDaemonOptions
 		want string
 	}{
-		{"empty object body", controllerDaemonOptions{rawStateBody: "{}"}, "names no repositories field"},
-		{"null body", controllerDaemonOptions{rawStateBody: "null"}, "names no repositories field"},
-		{"missing repositories field", controllerDaemonOptions{rawStateBody: `{"daemon":{"project":"demo"}}`}, "names no repositories field"},
-		{"an invalid live entry", controllerDaemonOptions{repositories: []string{"not a valid repo"}}, "an invalid live repository"},
+		{"empty object body", legiontest.ControllerDaemonOptions{RawStateBody: "{}"}, "names no repositories field"},
+		{"null body", legiontest.ControllerDaemonOptions{RawStateBody: "null"}, "names no repositories field"},
+		{"missing repositories field", legiontest.ControllerDaemonOptions{RawStateBody: `{"daemon":{"project":"demo"}}`}, "names no repositories field"},
+		{"an invalid live entry", legiontest.ControllerDaemonOptions{Repositories: []string{"not a valid repo"}}, "an invalid live repository"},
 		{
 			"one valid, one invalid entry: the whole list is refused, not narrowed",
-			controllerDaemonOptions{repositories: []string{"acme/widgets", "not a valid repo"}},
+			legiontest.ControllerDaemonOptions{Repositories: []string{"acme/widgets", "not a valid repo"}},
 			"an invalid live repository",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			d := newControllerDaemonWithOptions(t, tc.opts)
+			d := legiontest.NewControllerDaemonWithOptions(t, tc.opts)
 			c := newControllerStart(t, d, controllerOptions{})
 			c.refused(tc.want)
 			c.wantNoMintRequest()
@@ -1072,10 +820,10 @@ func TestControllerStartRefusesAnUnusableRepositoriesBlock(t *testing.T) {
 func TestControllerStartLaunchesWhereNoLiveRepositoryHasBothApps(t *testing.T) {
 	tokens := newControllerCredentialTokens("ghs_first")
 	tokens.installOn("example-org")
-	d := newControllerDaemonWithOptions(t, controllerDaemonOptions{
-		steps:        config.DesignGateOff.Steps(),
-		tokens:       tokens,
-		rawStateBody: `{"repositories":{"live":[{"repo":"acme/widgets","apps":{"implement":true,"review":false}}],"caches":[]}}`,
+	d := legiontest.NewControllerDaemonWithOptions(t, legiontest.ControllerDaemonOptions{
+		Steps:        config.DesignGateOff.Steps(),
+		Tokens:       tokens,
+		RawStateBody: `{"repositories":{"live":[{"repo":"acme/widgets","apps":{"implement":true,"review":false}}],"caches":[]}}`,
 	})
 	c := newControllerStart(t, d, controllerOptions{})
 	if code, _, errb := c.run(); code != 0 {
@@ -1091,7 +839,7 @@ func TestControllerStartLaunchesWhereNoLiveRepositoryHasBothApps(t *testing.T) {
 
 //nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartLaunchesWithNoLiveRepository(t *testing.T) {
-	d := newControllerDaemonWithOptions(t, controllerDaemonOptions{steps: config.DesignGateOff.Steps(), repositories: []string{}})
+	d := legiontest.NewControllerDaemonWithOptions(t, legiontest.ControllerDaemonOptions{Steps: config.DesignGateOff.Steps(), Repositories: []string{}})
 	c := newControllerStart(t, d, controllerOptions{})
 	if code, _, errb := c.run(); code != 0 {
 		t.Fatalf("legion controller start = %d, stderr %q", code, errb)
@@ -1103,9 +851,30 @@ func TestControllerStartLaunchesWithNoLiveRepository(t *testing.T) {
 
 //nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartNeverMintsWhenTheRepositoryReadFails(t *testing.T) {
-	d := newControllerDaemonWithOptions(t, controllerDaemonOptions{stateStatus: http.StatusServiceUnavailable})
+	d := legiontest.NewControllerDaemonWithOptions(t, legiontest.ControllerDaemonOptions{StateStatus: http.StatusServiceUnavailable})
 	c := newControllerStart(t, d, controllerOptions{})
 	c.refused("/legion/v1/state")
+	c.wantNoMintRequest()
+	c.wantNothingLaunchedOrWritten(c.defaultDir)
+}
+
+// A legiond with no legion beside it cannot install the controller's launcher, so the start is
+// refused before it mints anything: before the broker trade, which mints the controller's Dispatch
+// credential, and before the daemon's mint, which would otherwise revoke the running controller for
+// a replacement that never starts.
+func TestControllerStartNeverMintsWithoutTheSiblingLegion(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (operatorMachine.provesAnIdentity); it sets the package variables stdinIsTerminal (newControllerStart) and controllerLegionExecutable.
+	d := legiontest.NewControllerDaemon(t)
+	c := newControllerStart(t, d, controllerOptions{dispatchBroker: true})
+	broker := legiontest.NewStubBroker(t, "")
+	c.provesAnIdentity(broker)
+	executable := controllerLegionExecutable
+	controllerLegionExecutable = func() (string, error) { return "", errors.New("no legion beside legiond") }
+	t.Cleanup(func() { controllerLegionExecutable = executable })
+	c.refused("no legion beside legiond")
+	if trades := broker.Trades.Load(); trades != 0 {
+		t.Errorf("the start traded at the broker %d time(s) before it found no legion beside legiond", trades)
+	}
 	c.wantNoMintRequest()
 	c.wantNothingLaunchedOrWritten(c.defaultDir)
 }
@@ -1122,7 +891,7 @@ func TestControllerSecretWithoutTheConfiguredStepsIsRefused(t *testing.T) {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(tc.body))
 		}))
-		_, err := fetchControllerSecret(context.Background(), server.URL, controllerOperatorToken, api.DaemonAPIVersion())
+		_, err := fetchControllerSecret(context.Background(), server.URL, legiontest.ControllerOperatorToken, api.DaemonAPIVersion())
 		server.Close()
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Fatalf("fetchControllerSecret(%s) error = %v; want it to name %q", tc.body, err, tc.want)
@@ -1133,7 +902,7 @@ func TestControllerSecretWithoutTheConfiguredStepsIsRefused(t *testing.T) {
 		_, _ = w.Write([]byte(`{"secret":"s","designGateSteps":[],"watchedWorkflows":[]}`))
 	}))
 	defer server.Close()
-	answer, err := fetchControllerSecret(context.Background(), server.URL, controllerOperatorToken, api.DaemonAPIVersion())
+	answer, err := fetchControllerSecret(context.Background(), server.URL, legiontest.ControllerOperatorToken, api.DaemonAPIVersion())
 	if err != nil || answer.Secret != "s" || answer.DesignGateSteps == nil || len(answer.DesignGateSteps) != 0 {
 		t.Fatalf("fetchControllerSecret of the empty list = %+v, %v; want the secret and a list that gates nothing", answer, err)
 	}
@@ -1141,9 +910,9 @@ func TestControllerSecretWithoutTheConfiguredStepsIsRefused(t *testing.T) {
 
 //nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartOmitsTheOptionalPointersTheFileDoesNotSet(t *testing.T) {
-	d := newControllerDaemon(t)
+	d := legiontest.NewControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{lines: []string{
-		"project: demo", "daemon_url: " + d.url, "operator_token_file: ./operator-token",
+		"project: demo", "daemon_url: " + d.URL, "operator_token_file: ./operator-token",
 		"envoy_url: http://envoy.test:9020", "nats_urls: [nats://a:4222]",
 	}})
 	unsetRestored(t, startupRestored...)
@@ -1163,7 +932,7 @@ func TestControllerStartOmitsTheOptionalPointersTheFileDoesNotSet(t *testing.T) 
 
 //nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartExitsWithOhMyPisCode(t *testing.T) {
-	d := newControllerDaemon(t)
+	d := legiontest.NewControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{exitCode: 3})
 	if code, _, _ := c.run(); code != 3 {
 		t.Fatalf("legion controller start = %d, want Oh My Pi's 3", code)
@@ -1172,28 +941,28 @@ func TestControllerStartExitsWithOhMyPisCode(t *testing.T) {
 
 //nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartDaemonURLOverridesTheFile(t *testing.T) {
-	d := newControllerDaemon(t)
+	d := legiontest.NewControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{lines: []string{
 		"project: demo", "daemon_url: http://127.0.0.1:1", "operator_token_file: ./operator-token",
 		"envoy_url: http://envoy.test:9020", "nats_urls: [nats://a:4222]",
 	}})
-	if code, _, errb := c.run("--daemon-url", d.url+"/"); code != 0 {
+	if code, _, errb := c.run("--daemon-url", d.URL+"/"); code != 0 {
 		t.Fatalf("legion controller start = %d, stderr %q", code, errb)
 	}
-	if n := len(d.requests()); n != 3 {
+	if n := len(d.Requests()); n != 3 {
 		t.Fatalf("%d requests reached the overriding daemon, want the secret request, the github-credential fetch, and the state read", n)
 	}
-	if got := c.env()["LEGION_DAEMON_URL"]; got != d.url {
-		t.Fatalf("LEGION_DAEMON_URL = %q, want %q", got, d.url)
+	if got := c.env()["LEGION_DAEMON_URL"]; got != d.URL {
+		t.Fatalf("LEGION_DAEMON_URL = %q, want %q", got, d.URL)
 	}
 }
 
 //nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartRefusedByTheDaemonWritesNothing(t *testing.T) {
-	d := newControllerDaemon(t)
+	d := legiontest.NewControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{tokenContents: "not-the-operator-token\n"})
 	code, _, errb := c.run()
-	want := d.url + "/legion/v1/state: the daemon answered 403: {\"error\":\"Invalid state read credential: present the operator's bearer, the daemon's read-only bearer (state_token_file), or a registered session's secret as the bearer with its claim token in Legion-Claim\"}" +
+	want := d.URL + "/legion/v1/state: the daemon answered 403: {\"error\":\"Invalid state read credential: present the operator's bearer, the daemon's read-only bearer (state_token_file), or a registered session's secret as the bearer with its claim token in Legion-Claim\"}" +
 		" — the operator token does not match the daemon's operator_token_file\n"
 	if code != 1 || !strings.HasSuffix(errb, want) {
 		t.Fatalf("legion controller start = %d, stderr %q; want 1 and a refusal ending %q", code, errb, want)
@@ -1204,7 +973,7 @@ func TestControllerStartRefusedByTheDaemonWritesNothing(t *testing.T) {
 
 //nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartUnreachableDaemonIsNamedAndNoOtherAddressTried(t *testing.T) {
-	d := newControllerDaemon(t)
+	d := legiontest.NewControllerDaemon(t)
 	unreachable := "http://127.0.0.1:1"
 	c := newControllerStart(t, d, controllerOptions{lines: []string{
 		"project: demo", "daemon_url: " + unreachable, "operator_token_file: ./operator-token",
@@ -1228,8 +997,8 @@ func TestControllerStartNamesTheDaemonWithoutItsUserinfo(t *testing.T) {
 		}
 	}
 	t.Run("the starting line", func(t *testing.T) {
-		d := newControllerDaemon(t)
-		daemonURL := strings.Replace(d.url, "http://", "http://"+credential+"@", 1)
+		d := legiontest.NewControllerDaemon(t)
+		daemonURL := strings.Replace(d.URL, "http://", "http://"+credential+"@", 1)
 		c := newControllerStart(t, d, controllerOptions{lines: []string{
 			"project: demo", "daemon_url: " + daemonURL,
 			"operator_token_file: ./operator-token", "envoy_url: http://envoy.test:9020", "nats_urls: [nats://a:4222]",
@@ -1242,7 +1011,7 @@ func TestControllerStartNamesTheDaemonWithoutItsUserinfo(t *testing.T) {
 	})
 	t.Run("an unreachable daemon's refusal", func(t *testing.T) {
 		const daemonURL = "http://" + credential + "@127.0.0.1:1"
-		c := newControllerStart(t, newControllerDaemon(t), controllerOptions{lines: []string{
+		c := newControllerStart(t, legiontest.NewControllerDaemon(t), controllerOptions{lines: []string{
 			"project: demo", "daemon_url: " + daemonURL,
 			"operator_token_file: ./operator-token", "envoy_url: http://envoy.test:9020", "nats_urls: [nats://a:4222]",
 		}})
@@ -1256,14 +1025,14 @@ func TestControllerStartNamesTheDaemonWithoutItsUserinfo(t *testing.T) {
 
 func TestControllerStartRefusesLocallyBeforeTheRequest(t *testing.T) {
 	t.Run("a group-readable operator token file, naming the path and mode", func(t *testing.T) {
-		d := newControllerDaemon(t)
+		d := legiontest.NewControllerDaemon(t)
 		c := newControllerStart(t, d, controllerOptions{tokenMode: 0o640})
 		c.refused(fmt.Sprintf("operator_token_file %s is readable by its group or others (mode 0640); chmod 0600 it", c.tokenFile))
 		c.wantNoSecretRequest()
 		c.wantNothingLaunchedOrWritten(c.defaultDir)
 	})
 	t.Run("a stdin that is not a terminal, before any probe or request", func(t *testing.T) {
-		d := newControllerDaemon(t)
+		d := legiontest.NewControllerDaemon(t)
 		c := newControllerStart(t, d, controllerOptions{})
 		stdinIsTerminal = func() bool { return false }
 		c.refused("stdin is not a terminal: Oh My Pi would run headless print mode")
@@ -1275,33 +1044,33 @@ func TestControllerStartRefusesLocallyBeforeTheRequest(t *testing.T) {
 		c.wantNothingLaunchedOrWritten(c.defaultDir)
 	})
 	t.Run("a group-readable operator token file is refused before a stdin that is not a terminal", func(t *testing.T) {
-		d := newControllerDaemon(t)
+		d := legiontest.NewControllerDaemon(t)
 		c := newControllerStart(t, d, controllerOptions{tokenMode: 0o640})
 		stdinIsTerminal = func() bool { return false }
 		c.refused(fmt.Sprintf("operator_token_file %s is readable by its group or others (mode 0640); chmod 0600 it", c.tokenFile))
 		c.wantNoSecretRequest()
 	})
 	t.Run("a missing operator token file", func(t *testing.T) {
-		d := newControllerDaemon(t)
+		d := legiontest.NewControllerDaemon(t)
 		c := newControllerStart(t, d, controllerOptions{omitToken: true})
 		c.refused("operator_token_file names a file that could not be read: it does not exist")
 		c.wantNoSecretRequest()
 	})
 	t.Run("a blank operator token file", func(t *testing.T) {
-		d := newControllerDaemon(t)
+		d := legiontest.NewControllerDaemon(t)
 		c := newControllerStart(t, d, controllerOptions{tokenContents: " \n"})
 		c.refused(fmt.Sprintf("operator_token_file names %s, which is empty", c.tokenFile))
 		c.wantNoSecretRequest()
 	})
 	t.Run("a blank Envoy token file", func(t *testing.T) {
-		d := newControllerDaemon(t)
+		d := legiontest.NewControllerDaemon(t)
 		c := newControllerStart(t, d, controllerOptions{})
 		c.write("envoy-token", "\n", 0o600)
 		c.refused(fmt.Sprintf("envoy_token_file names %s, which is empty", filepath.Join(c.dir, "envoy-token")))
 		c.wantNoSecretRequest()
 	})
 	t.Run("a blank NATS nkey seed file", func(t *testing.T) {
-		d := newControllerDaemon(t)
+		d := legiontest.NewControllerDaemon(t)
 		c := newControllerStart(t, d, controllerOptions{})
 		c.write("nats-seed", " \n", 0o600)
 		c.refused(fmt.Sprintf("nats_nkey_seed_file names %s, which is empty", filepath.Join(c.dir, "nats-seed")))
@@ -1309,14 +1078,14 @@ func TestControllerStartRefusesLocallyBeforeTheRequest(t *testing.T) {
 		c.wantNothingLaunchedOrWritten(c.defaultDir)
 	})
 	t.Run("a missing NATS nkey seed file", func(t *testing.T) {
-		d := newControllerDaemon(t)
+		d := legiontest.NewControllerDaemon(t)
 		c := newControllerStart(t, d, controllerOptions{})
 		os.Remove(filepath.Join(c.dir, "nats-seed"))
 		c.refused("nats_nkey_seed_file names a file that could not be read: it does not exist")
 		c.wantNoSecretRequest()
 	})
 	t.Run("a NATS nkey seed file holding no user seed", func(t *testing.T) {
-		d := newControllerDaemon(t)
+		d := legiontest.NewControllerDaemon(t)
 		c := newControllerStart(t, d, controllerOptions{})
 		seed := testnkeys.Account(t)
 		c.write("nats-seed", seed+"\n", 0o600)
@@ -1327,7 +1096,7 @@ func TestControllerStartRefusesLocallyBeforeTheRequest(t *testing.T) {
 		c.wantNoSecretRequest()
 	})
 	t.Run("a NATS nkey seed file its group can read", func(t *testing.T) {
-		d := newControllerDaemon(t)
+		d := legiontest.NewControllerDaemon(t)
 		c := newControllerStart(t, d, controllerOptions{})
 		if err := os.Chmod(filepath.Join(c.dir, "nats-seed"), 0o640); err != nil {
 			t.Fatal(err)
@@ -1336,14 +1105,14 @@ func TestControllerStartRefusesLocallyBeforeTheRequest(t *testing.T) {
 		c.wantNoSecretRequest()
 	})
 	t.Run("a missing Dispatch token file", func(t *testing.T) {
-		d := newControllerDaemon(t)
+		d := legiontest.NewControllerDaemon(t)
 		c := newControllerStart(t, d, controllerOptions{})
 		os.Remove(filepath.Join(c.dir, "dispatch-token"))
 		c.refused("dispatch_token_file names a file that could not be read: it does not exist")
 		c.wantNoSecretRequest()
 	})
 	t.Run("a missing instructions file", func(t *testing.T) {
-		d := newControllerDaemon(t)
+		d := legiontest.NewControllerDaemon(t)
 		c := newControllerStart(t, d, controllerOptions{})
 		os.Remove(filepath.Join(c.dir, "instructions.md"))
 		c.refused("instructions file " + filepath.Join(c.dir, "instructions.md") + " could not be read: ")
@@ -1351,14 +1120,14 @@ func TestControllerStartRefusesLocallyBeforeTheRequest(t *testing.T) {
 		c.wantNothingLaunchedOrWritten(c.defaultDir)
 	})
 	t.Run("a blank instructions file", func(t *testing.T) {
-		d := newControllerDaemon(t)
+		d := legiontest.NewControllerDaemon(t)
 		c := newControllerStart(t, d, controllerOptions{})
 		c.write("instructions.md", " \n", 0o600)
 		c.refused("instructions file " + filepath.Join(c.dir, "instructions.md") + " is empty")
 		c.wantNoSecretRequest()
 	})
 	t.Run("an Oh My Pi invocation it cannot resolve", func(t *testing.T) {
-		d := newControllerDaemon(t)
+		d := legiontest.NewControllerDaemon(t)
 		c := newControllerStart(t, d, controllerOptions{})
 		t.Setenv("LEGION_OMP_PATH", "")
 		c.refused("omp_invocation is not set: set it to 'mise x <tool> -- omp', or set LEGION_OMP_PATH to an absolute executable path")
@@ -1366,7 +1135,7 @@ func TestControllerStartRefusesLocallyBeforeTheRequest(t *testing.T) {
 		c.wantNothingLaunchedOrWritten(c.defaultDir)
 	})
 	t.Run("a plugin in the operator's Oh My Pi profile that speaks another contract, naming both", func(t *testing.T) {
-		d := newControllerDaemon(t)
+		d := legiontest.NewControllerDaemon(t)
 		c := newControllerStart(t, d, controllerOptions{})
 		c.installPlugin(api.DaemonAPIVersion() - 1)
 		manifest := filepath.Join(c.home, ".omp", "plugins", "node_modules", "@sjawhar", "pi-legion", "package.json")
@@ -1390,7 +1159,7 @@ func TestControllerStartRefusesLocallyBeforeTheRequest(t *testing.T) {
 			[]string{"loaded @sjawhar/pi-legion-envoy from file:///plugins/legacy/dist/legion.js beside pi-legion. Run `cd ", "plugin uninstall @sjawhar/pi-legion-envoy` under the controller's environment"}},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
-			d := newControllerDaemon(t)
+			d := legiontest.NewControllerDaemon(t)
 			c := newControllerStart(t, d, controllerOptions{})
 			testCase.loads(c)
 			code, _, errb := c.run()
@@ -1411,9 +1180,9 @@ func TestControllerStartRefusesLocallyBeforeTheRequest(t *testing.T) {
 		})
 	}
 	t.Run("an unknown key, naming it and the example", func(t *testing.T) {
-		d := newControllerDaemon(t)
+		d := legiontest.NewControllerDaemon(t)
 		c := newControllerStart(t, d, controllerOptions{lines: []string{
-			"project: demo", "daemon_url: " + d.url, "operator_token_file: ./operator-token",
+			"project: demo", "daemon_url: " + d.URL, "operator_token_file: ./operator-token",
 			"envoy_url: http://envoy.test:9020", "nats_urls: [nats://a:4222]", "runtime: kubernetes",
 		}})
 		c.refused(`unknown key "runtime" in the controller configuration`)
@@ -1425,7 +1194,7 @@ func TestControllerStartRefusesLocallyBeforeTheRequest(t *testing.T) {
 //nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartHoldsTheCopyOhMyPiLoadsToTheContract(t *testing.T) {
 	t.Run("the loaded copy speaks the contract; the profile's own does not", func(t *testing.T) {
-		d := newControllerDaemon(t)
+		d := legiontest.NewControllerDaemon(t)
 		c := newControllerStart(t, d, controllerOptions{})
 		c.installPluginAt(filepath.Join(c.home, ".omp"), api.DaemonAPIVersion()-1)
 		c.loads(c.installPluginAt(filepath.Join(c.home, "project", ".omp"), api.DaemonAPIVersion()))
@@ -1434,7 +1203,7 @@ func TestControllerStartHoldsTheCopyOhMyPiLoadsToTheContract(t *testing.T) {
 		}
 	})
 	t.Run("the loaded copy speaks another contract; the profile's own speaks this one", func(t *testing.T) {
-		d := newControllerDaemon(t)
+		d := legiontest.NewControllerDaemon(t)
 		c := newControllerStart(t, d, controllerOptions{})
 		loaded := c.installPluginAt(filepath.Join(c.home, "project", ".omp"), api.DaemonAPIVersion()-1)
 		c.loads(loaded)
@@ -1447,7 +1216,7 @@ func TestControllerStartHoldsTheCopyOhMyPiLoadsToTheContract(t *testing.T) {
 
 //nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart); it replaces os.Stdin of the whole process.
 func TestControllerStartProbesOnTheOperatorsStdin(t *testing.T) {
-	d := newControllerDaemon(t)
+	d := legiontest.NewControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{})
 	terminal, err := os.Create(filepath.Join(t.TempDir(), "operator-terminal"))
 	if err != nil {
@@ -1476,7 +1245,7 @@ func TestControllerStartProbesOnTheOperatorsStdin(t *testing.T) {
 
 //nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartProbesUnderTheControllersEnvironment(t *testing.T) {
-	d := newControllerDaemon(t)
+	d := legiontest.NewControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{})
 	if code, _, errb := c.run(); code != 0 {
 		t.Fatalf("legion controller start = %d, stderr %q", code, errb)
@@ -1503,7 +1272,7 @@ func TestControllerStartProbesUnderTheControllersEnvironment(t *testing.T) {
 }
 
 func TestControllerStartDropsEachInheritedVariableThatIsNotTheControllers(t *testing.T) {
-	d := newControllerDaemon(t)
+	d := legiontest.NewControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{})
 	const seed = "SUAMDAEMONSEEDVALUEFORTHECONTROLLERTEST"
 	inherited := map[string]string{
@@ -1548,10 +1317,10 @@ func TestControllerStartTurnsThePersonTradeOffAndLeavesAgentSecretsAsTheOperator
 		{"dispatch_token_broker", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			d := newControllerDaemon(t)
+			d := legiontest.NewControllerDaemon(t)
 			c := newControllerStart(t, d, controllerOptions{dispatchBroker: tc.broker})
 			if tc.broker {
-				c.provesAnIdentity(newStubBroker(t, ""))
+				c.provesAnIdentity(legiontest.NewStubBroker(t, ""))
 			}
 			operator := map[string]string{
 				"AGENT_SECRETS_SIGNIN_DIR":  filepath.Join(c.home, ".local", "state", "agent-secrets", "operator-signins"),
@@ -1580,9 +1349,9 @@ func TestControllerStartTurnsThePersonTradeOffAndLeavesAgentSecretsAsTheOperator
 
 //nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartSanitizesTheProjectAsTheDaemonDoes(t *testing.T) {
-	d := newControllerDaemon(t)
+	d := legiontest.NewControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{lines: []string{
-		"project: sjawhar/Legion", "daemon_url: " + d.url, "operator_token_file: ./operator-token",
+		"project: sjawhar/Legion", "daemon_url: " + d.URL, "operator_token_file: ./operator-token",
 		"envoy_url: http://envoy.test:9020", "nats_urls: [nats://a:4222]",
 	}})
 	if code, _, errb := c.run(); code != 0 {
@@ -1603,9 +1372,9 @@ func TestControllerStartSanitizesTheProjectAsTheDaemonDoes(t *testing.T) {
 
 func TestControllerStartStateDirectory(t *testing.T) {
 	t.Run("from the file", func(t *testing.T) {
-		d := newControllerDaemon(t)
+		d := legiontest.NewControllerDaemon(t)
 		c := newControllerStart(t, d, controllerOptions{lines: []string{
-			"project: demo", "daemon_url: " + d.url, "operator_token_file: ./operator-token",
+			"project: demo", "daemon_url: " + d.URL, "operator_token_file: ./operator-token",
 			"envoy_url: http://envoy.test:9020", "nats_urls: [nats://a:4222]", "state_dir: ./state",
 		}})
 		if code, _, errb := c.run(); code != 0 {
@@ -1619,7 +1388,7 @@ func TestControllerStartStateDirectory(t *testing.T) {
 		}
 	})
 	t.Run("under XDG_STATE_HOME", func(t *testing.T) {
-		d := newControllerDaemon(t)
+		d := legiontest.NewControllerDaemon(t)
 		c := newControllerStart(t, d, controllerOptions{})
 		stateHome := t.TempDir()
 		t.Setenv("XDG_STATE_HOME", stateHome)
@@ -1725,24 +1494,24 @@ func (c *controllerCredentialTokens) lease(owner string) (appauth.Lease, error) 
 	return appauth.Lease{Token: token, ExpiresAt: time.Now().Add(time.Hour)}, nil
 }
 
-func requestsTo(d *controllerDaemon, path string) int {
+func requestsTo(d *legiontest.ControllerDaemon, path string) int {
 	n := 0
-	for _, r := range d.requests() {
-		if r.path == path {
+	for _, r := range d.Requests() {
+		if r.Path == path {
 			n++
 		}
 	}
 	return n
 }
 
-func credentialRequests(t *testing.T, d *controllerDaemon) []api.ControllerCredentialRequest {
+func credentialRequests(t *testing.T, d *legiontest.ControllerDaemon) []api.ControllerCredentialRequest {
 	t.Helper()
 	var bodies []api.ControllerCredentialRequest
-	for _, r := range d.requests() {
-		if r.path == "/legion/v1/controller/github-credential" {
+	for _, r := range d.Requests() {
+		if r.Path == "/legion/v1/controller/github-credential" {
 			var body api.ControllerCredentialRequest
-			if err := json.Unmarshal(r.body, &body); err != nil {
-				t.Fatalf("github-credential request body %s: %v", r.body, err)
+			if err := json.Unmarshal(r.Body, &body); err != nil {
+				t.Fatalf("github-credential request body %s: %v", r.Body, err)
 			}
 			bodies = append(bodies, body)
 		}
@@ -1753,7 +1522,7 @@ func credentialRequests(t *testing.T, d *controllerDaemon) []api.ControllerCrede
 //nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartWritesTheControllersGitHubCredentialUnderGh(t *testing.T) {
 	tokens := newControllerCredentialTokens("ghs_first")
-	d := newControllerDaemonWithTokens(t, tokens)
+	d := legiontest.NewControllerDaemonWithTokens(t, tokens)
 	c := newControllerStart(t, d, controllerOptions{})
 	code, _, errb := c.run()
 	if code != 0 {
@@ -1806,7 +1575,7 @@ func TestControllerStartRefreshesTheGitHubCredentialWhileOhMyPiRuns(t *testing.T
 	t.Cleanup(func() { controllerGitHubRefreshTicks = old })
 
 	tokens := newControllerCredentialTokens("ghs_first")
-	d := newControllerDaemonWithTokens(t, tokens)
+	d := legiontest.NewControllerDaemonWithTokens(t, tokens)
 	release := filepath.Join(t.TempDir(), "release")
 	c := newControllerStart(t, d, controllerOptions{waitForFile: release, exitCode: 7})
 
@@ -1912,7 +1681,7 @@ func TestControllerStartStopsTheRefreshLoopWhenTheCapabilityIsSuperseded(t *test
 	t.Cleanup(func() { controllerGitHubRefreshTicks = old })
 
 	tokens := newControllerCredentialTokens("ghs_first")
-	d := newControllerDaemonWithTokens(t, tokens)
+	d := legiontest.NewControllerDaemonWithTokens(t, tokens)
 	release := filepath.Join(t.TempDir(), "release")
 	c := newControllerStart(t, d, controllerOptions{waitForFile: release})
 
@@ -1926,7 +1695,7 @@ func TestControllerStartStopsTheRefreshLoopWhenTheCapabilityIsSuperseded(t *test
 		_, err := os.Stat(hostsFile)
 		return err == nil
 	})
-	status, _, err := (operator{base: d.url, bearer: controllerOperatorToken}).do(context.Background(), http.MethodPost,
+	status, _, err := (clicmd.Operator{Base: d.URL, Bearer: legiontest.ControllerOperatorToken}).Do(context.Background(), http.MethodPost,
 		"/legion/v1/controller/secret", api.ControllerSecretRequest{PluginContract: api.DaemonAPIVersion()})
 	if err != nil || status != http.StatusOK {
 		t.Fatalf("mint a second capability: status %d, err %v", status, err)
@@ -1953,7 +1722,7 @@ func TestControllerStartStopsTheRefreshLoopWhenTheCapabilityIsSuperseded(t *test
 
 //nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartWithNoGitHubAppWritesAnEmptyGhDirectory(t *testing.T) {
-	d := newControllerDaemon(t)
+	d := legiontest.NewControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{})
 	code, _, errb := c.run()
 	if code != 0 {
@@ -1982,7 +1751,7 @@ func TestControllerStartWithNoGitHubAppWritesAnEmptyGhDirectory(t *testing.T) {
 
 //nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartWithNoGitHubAppRemovesAStaleHostsFile(t *testing.T) {
-	d := newControllerDaemon(t)
+	d := legiontest.NewControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{})
 	ghDir := filepath.Join(c.defaultDir, "gh")
 	stale := ghconfig.Render("ghs_stale_from_an_earlier_run", "review", time.Now().Add(time.Hour))
@@ -2013,15 +1782,15 @@ func TestControllerStartSaysWhyTheControllersGhActsAsNobodyForEachCode(t *testin
 	noOwner := "[legion] the review App is installed on no account, so the controller has no GitHub owner; the controller's gh acts as nobody\n"
 	for _, tc := range []struct {
 		name      string
-		daemon    func(*testing.T) *controllerDaemon
+		daemon    func(*testing.T) *legiontest.ControllerDaemon
 		code      string
 		want, not string
 	}{
-		{"a daemon with no GitHub App", newControllerDaemon, "GITHUB_TOKEN_SOURCE_UNAVAILABLE", noApp, noOwner},
-		{"a review App installed on no account", func(t *testing.T) *controllerDaemon {
+		{"a daemon with no GitHub App", legiontest.NewControllerDaemon, "GITHUB_TOKEN_SOURCE_UNAVAILABLE", noApp, noOwner},
+		{"a review App installed on no account", func(t *testing.T) *legiontest.ControllerDaemon {
 			tokens := newControllerCredentialTokens("ghs_never_minted")
 			tokens.installOn()
-			return newControllerDaemonWithTokens(t, tokens)
+			return legiontest.NewControllerDaemonWithTokens(t, tokens)
 		}, "GITHUB_OWNER_UNCONFIGURED", noOwner, noApp},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2032,11 +1801,11 @@ func TestControllerStartSaysWhyTheControllersGhActsAsNobodyForEachCode(t *testin
 				t.Fatalf("legion controller start = %d, stderr %q", code, errb)
 			}
 			var answers []api.Failure
-			for _, r := range d.requests() {
-				if r.path == "/legion/v1/controller/github-credential" {
+			for _, r := range d.Requests() {
+				if r.Path == "/legion/v1/controller/github-credential" {
 					var failure api.Failure
-					if err := json.Unmarshal(r.answer, &failure); err != nil {
-						t.Fatalf("github-credential answer %s: %v", r.answer, err)
+					if err := json.Unmarshal(r.Answer, &failure); err != nil {
+						t.Fatalf("github-credential answer %s: %v", r.Answer, err)
 					}
 					answers = append(answers, failure)
 				}
@@ -2060,7 +1829,7 @@ func TestControllerStartSaysWhyTheControllersGhActsAsNobodyForEachCode(t *testin
 
 func TestControllerStartResolvesTheRealGh(t *testing.T) {
 	t.Run("on PATH, past the controller's own wrapper", func(t *testing.T) {
-		d := newControllerDaemon(t)
+		d := legiontest.NewControllerDaemon(t)
 		c := newControllerStart(t, d, controllerOptions{})
 		bin := t.TempDir()
 		real := filepath.Join(bin, "gh")
@@ -2084,7 +1853,7 @@ func TestControllerStartResolvesTheRealGh(t *testing.T) {
 		}
 	})
 	t.Run("a script first on PATH", func(t *testing.T) {
-		d := newControllerDaemon(t)
+		d := legiontest.NewControllerDaemon(t)
 		c := newControllerStart(t, d, controllerOptions{})
 		shims, bin := t.TempDir(), t.TempDir()
 		shim := filepath.Join(shims, "gh")
@@ -2113,7 +1882,7 @@ func TestControllerStartResolvesTheRealGh(t *testing.T) {
 		{"a LEGION_GH_PATH that is no executable", notExecutable, `LEGION_GH_PATH "` + notExecutable + `" is not an executable file`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			d := newControllerDaemon(t)
+			d := legiontest.NewControllerDaemon(t)
 			c := newControllerStart(t, d, controllerOptions{})
 			if tc.value == "" {
 				fixtureenv.Unset(t, "LEGION_GH_PATH")
@@ -2134,10 +1903,10 @@ func TestControllerStartResolvesTheRealGh(t *testing.T) {
 func TestControllerStartExitsWhenTheGitHubCredentialFetchFails(t *testing.T) {
 	tokens := newControllerCredentialTokens("ghs_first")
 	tokens.failWith(errors.New("github is down"))
-	d := newControllerDaemonWithTokens(t, tokens)
+	d := legiontest.NewControllerDaemonWithTokens(t, tokens)
 	c := newControllerStart(t, d, controllerOptions{})
 	code, _, errb := c.run()
-	want := d.url + "/legion/v1/controller/github-credential: GitHub token exchange failed\n"
+	want := d.URL + "/legion/v1/controller/github-credential: GitHub token exchange failed\n"
 	if code != 1 || !strings.HasSuffix(errb, want) {
 		t.Fatalf("legion controller start = %d, stderr %q; want 1 and a refusal ending %q", code, errb, want)
 	}

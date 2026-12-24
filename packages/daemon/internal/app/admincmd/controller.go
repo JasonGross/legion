@@ -1,4 +1,4 @@
-package main
+package admincmd
 
 import (
 	"bytes"
@@ -20,10 +20,11 @@ import (
 
 	"github.com/sjawhar/envoy/programfile"
 	"github.com/spf13/cobra"
-	"golang.org/x/term"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
+	"github.com/sjawhar/legion/daemon/internal/clikit"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/daemon"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
@@ -44,23 +45,23 @@ import (
 
 const controllerSecretVariable = "LEGION_CONTROLLER_SECRET"
 
-var stdinIsTerminal = func() bool { return term.IsTerminal(int(os.Stdin.Fd())) }
+var controllerLegionExecutable = func() (string, error) { return clikit.Sibling("legion") }
 
 func newControllerStartCommand(stderr, attempts io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "start --config <controller.yaml>",
-		Short: "start the operator's controller from controller.yaml",
-		Args:  noArguments,
+		Short: clicmd.ControllerStartShort,
+		Args:  clicmd.NoArguments,
 	}
 	configPath := cmd.Flags().String("config", "", "path to the operator-side controller.yaml (required)")
 	daemonURL := cmd.Flags().String("daemon-url", "", "the daemon's API address, overriding the file's daemon_url")
-	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
+	cmd.RunE = clicmd.Runs(func(ctx context.Context, _ []string) int {
 		if *configPath == "" {
-			return refuse(cmd, "--config is required")
+			return clicmd.Refuse(cmd, "--config is required")
 		}
 		code, err := controllerStart(ctx, *configPath, *daemonURL, stderr, attempts)
 		if err != nil {
-			printRefusal(stderr, "legion controller start", err)
+			redact.PrintRefusal(stderr, "legion controller start", err)
 			return 1
 		}
 		return code
@@ -69,7 +70,7 @@ func newControllerStartCommand(stderr, attempts io.Writer) *cobra.Command {
 }
 
 func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, attempts io.Writer) (int, error) {
-	cfg, err := loadControllerConfig(configPath, daemonURL)
+	cfg, err := clicmd.LoadControllerConfig(configPath, daemonURL)
 	if err != nil {
 		return 0, err
 	}
@@ -79,6 +80,10 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	}
 	if !stdinIsTerminal() {
 		return 0, errors.New("stdin is not a terminal: Oh My Pi would run headless print mode, running the controller start command after the daemon's mint had revoked the running controller; run `legion controller start` at a terminal")
+	}
+	executable, err := controllerLegionExecutable()
+	if err != nil {
+		return 0, fmt.Errorf("resolve the legion executable the controller's launcher runs: %w", err)
 	}
 	if cfg.EnvoyTokenFile != "" {
 		if _, err := config.ReadSecretPointer("envoy_token_file", cfg.EnvoyTokenFile); err != nil {
@@ -126,7 +131,7 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	if err != nil {
 		return 0, err
 	}
-	env := processEnvironment()
+	env := clicmd.ProcessEnvironment()
 	delete(env, natsauth.DaemonSeedVariable)
 	delete(env, natsauth.DaemonSeedFileVariable)
 	delete(env, natsauth.ServiceTokenFileVariable)
@@ -187,10 +192,6 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	if err := writeRepositorySkills(controllerDir, answer.RepositorySkills); err != nil {
 		return 0, err
 	}
-	executable, err := os.Executable()
-	if err != nil {
-		return 0, fmt.Errorf("resolve the legion executable the controller's launcher runs: %w", err)
-	}
 	if err := workerbin.Install(stateDir, executable, os.Getenv("PATH"), paneuser.Modes{}); err != nil {
 		return 0, err
 	}
@@ -234,17 +235,6 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 		return 0, fmt.Errorf("run Oh My Pi: %w", err)
 	}
 	return 0, nil
-}
-
-func loadControllerConfig(configPath, daemonURL string) (config.ControllerConfig, error) {
-	absolute, err := filepath.EvalSymlinks(configPath)
-	if err == nil {
-		absolute, err = filepath.Abs(absolute)
-	}
-	if err != nil {
-		return config.ControllerConfig{}, fmt.Errorf("controller configuration %s could not be read: %w", configPath, err)
-	}
-	return config.LoadController(absolute, daemonURL)
 }
 
 func controllerEnvironment(cfg config.ControllerConfig, stateDir, secretFile, gh string) [][2]string {
@@ -323,9 +313,9 @@ func probeAndMint(ctx context.Context, daemonURL string, probe daemon.Controller
 }
 
 func checkControllerRepositories(ctx context.Context, daemonURL, operatorToken string) error {
-	timed, cancel := context.WithTimeout(ctx, programbound.Of(&requestTimeout))
+	timed, cancel := context.WithTimeout(ctx, programbound.Of(&clicmd.RequestTimeout))
 	defer cancel()
-	status, body, err := operator{base: daemonURL, bearer: operatorToken}.do(timed, http.MethodGet, "/legion/v1/state", nil)
+	status, body, err := clicmd.Operator{Base: daemonURL, Bearer: operatorToken}.Do(timed, http.MethodGet, "/legion/v1/state", nil)
 	if err != nil {
 		return fmt.Errorf("could not reach the Legion daemon at %s: %v; is the port-forward running? (never falls back to another address)", redact.URL(daemonURL), err)
 	}
@@ -398,12 +388,12 @@ func writeRepositorySkills(dir string, files []api.RepositorySkillFile) error {
 
 func fetchControllerSecret(ctx context.Context, daemonURL, operatorToken string, contract int) (api.ControllerSecretResponse, error) {
 	const route = "/legion/v1/controller/secret"
-	status, body, err := operator{base: daemonURL, bearer: operatorToken}.do(ctx, http.MethodPost, route, api.ControllerSecretRequest{PluginContract: contract})
+	status, body, err := clicmd.Operator{Base: daemonURL, Bearer: operatorToken}.Do(ctx, http.MethodPost, route, api.ControllerSecretRequest{PluginContract: contract})
 	if err != nil {
 		return api.ControllerSecretResponse{}, fmt.Errorf("could not reach the Legion daemon at %s: %v; is the port-forward running? (never falls back to another address)", redact.URL(daemonURL), err)
 	}
 	if status/100 != 2 {
-		return api.ControllerSecretResponse{}, fmt.Errorf("%s%s: %s%s", daemonURL, route, refusal(status, body), operatorTokenHint(status))
+		return api.ControllerSecretResponse{}, fmt.Errorf("%s%s: %s%s", daemonURL, route, clicmd.Refusal(status, body), operatorTokenHint(status))
 	}
 	var answer api.ControllerSecretResponse
 	if err := json.Unmarshal(body, &answer); err != nil {
