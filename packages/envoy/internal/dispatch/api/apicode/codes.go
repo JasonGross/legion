@@ -439,6 +439,7 @@ var (
 	// (storedAnswer).
 	IssueCreateScopeRequired = both("ISSUE_CREATE_SCOPE_REQUIRED", http.StatusForbidden)
 	JSONContentType          = both("JSON_CONTENT_TYPE", http.StatusUnsupportedMediaType)
+	KeyNotReceiving          = both("KEY_NOT_RECEIVING", http.StatusNotFound)
 	LabelsInput              = both("LABELS_INPUT", http.StatusBadRequest)
 	LegionLabelNotPermitted  = both("LEGION_LABEL_NOT_PERMITTED", http.StatusForbidden)
 	LegionNotConfigured      = both("LEGION_NOT_CONFIGURED", http.StatusNotFound)
