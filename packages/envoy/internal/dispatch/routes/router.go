@@ -111,6 +111,7 @@ type AppContextOptions struct {
 	CIStamps                     api.CIStamps
 	Admins                       []string
 	AccessAccounts               []api.ServiceSubject
+	PrivacyStores                api.PrivacyStores
 	NewIssueLabel                string
 	NewIssueSession              string
 	SpecForm                     *api.SpecForm
@@ -241,6 +242,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		CIStamps:                     opts.CIStamps,
 		Admins:                       opts.Admins,
 		AccessAccounts:               opts.AccessAccounts,
+		PrivacyStores:                opts.PrivacyStores,
 		NewIssueLabel:                opts.NewIssueLabel,
 		NewIssueSession:              opts.NewIssueSession,
 		SpecForm:                     opts.SpecForm,

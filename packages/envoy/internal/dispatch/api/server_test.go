@@ -205,6 +205,7 @@ type testServerOptions struct {
 	oidc                     ServiceTokenVerifier
 	admins                   []string
 	accessAccounts           []ServiceSubject
+	privacyStores            PrivacyStores
 	brokerTokens             func(*store.Store) *ciphertoken.Verifier
 	agentSecretsURL          string
 	identity                 identity.Identity
@@ -486,6 +487,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		OIDC:                     options.oidc,
 		Admins:                   options.admins,
 		AccessAccounts:           options.accessAccounts,
+		PrivacyStores:            options.privacyStores,
 		BrokerTokens:             brokerTokens,
 		AgentSecretsURL:          options.agentSecretsURL,
 		AgentSecretsTokenFile:    agentSecretsTokenFile,

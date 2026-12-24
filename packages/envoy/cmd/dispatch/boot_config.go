@@ -31,6 +31,7 @@ type bootConfig struct {
 	ProjectOwnerFallback          string
 	Admins                        []string
 	AccessAccounts                []api.ServiceSubject
+	PrivacyStores                 api.PrivacyStores
 	ParentStatusRuleProjects      []string
 	NewIssueLabel                 string
 	NewIssueSession               string
