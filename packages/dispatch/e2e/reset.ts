@@ -33,6 +33,7 @@ const tables = [
   "pull_request_deploys",
   "deploys",
   "applied_deliveries",
+  "delivery_owed_envelopes",
   "branch_commits",
   "ci_merged_head_runs",
   "ci_check_runs",
