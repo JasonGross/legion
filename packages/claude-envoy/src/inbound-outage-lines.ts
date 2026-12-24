@@ -1,16 +1,8 @@
-import type { InboundOutageKind } from "@legion/envoy-client/inbound-outage"
+import { type InboundOutageKind, UNREACHED_RETRY_TEXT } from "@legion/envoy-client/inbound-outage"
 
 interface OutageLines {
-  readonly line: (why: string) => string
+  readonly line: (why: string, retrying?: string) => string
   readonly told: string
-  /**
-   * Whether the notice starts a turn in an idle session. Only a notice that says the session may
-   * lose a message does: the model can act on that, by reading what it missed some other way.
-   * Every other outage keeps the session's messages in the stream until a registration is
-   * accepted, and the session registers again at every heartbeat on its own, so its notice is a
-   * status line, which the session reads at its next request (`ChannelDeliveryPath.status`): a
-   * turn the model can do nothing in costs money and rate limit.
-   */
   readonly wakes: boolean
 }
 
@@ -32,18 +24,21 @@ export const INBOUND_UNAVAILABLE_LINES: Record<InboundOutageKind, OutageLines> =
     line: (why) =>
       `envoy-channel: the listener follows none of this session's GitHub topics now (${why}); the session's other messages still reach it if the listener already held its registration, and none reach it until a registration is accepted if it held none; registering again every heartbeat\n`,
     told: "that its GitHub messages are withheld",
-    // The listener acknowledges each GitHub message it withholds without delivering it, so the
-    // session may lose one, and may wait for it for ever unless it is told.
     wakes: true,
   },
   refused: RECEIVES_NOTHING,
+  unreached: {
+    line: (why, retrying = UNREACHED_RETRY_TEXT) =>
+      `envoy-channel: this session receives nothing (${why}); ${retrying}\n`,
+    told: RECEIVES_NOTHING.told,
+    wakes: false,
+  },
   no_relay: RECEIVES_NOTHING,
 }
 
 interface RestoredLines {
   readonly line: string
   readonly told: string
-  /** Whether the notice starts a turn in an idle session, as `OutageLines.wakes` says. */
   readonly wakes: boolean
 }
 
@@ -62,9 +57,9 @@ export const INBOUND_RESTORED_LINES: Record<InboundOutageKind, RestoredLines> = 
   github_withheld: {
     line: "envoy-channel: the listener follows this session's GitHub topics again: a registration was accepted\n",
     told: "that the listener follows its GitHub topics again",
-    // A GitHub message the listener withheld meanwhile may be missing.
     wakes: true,
   },
   refused: RECEIVES_AGAIN,
+  unreached: RECEIVES_AGAIN,
   no_relay: RECEIVES_AGAIN,
 }
