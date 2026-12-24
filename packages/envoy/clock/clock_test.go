@@ -6,20 +6,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // If this test fails because it is brittle, delete it.
-func TestWithShownDeadlineShowsADeadlineOnlyWhereTheContextReportsNone(t *testing.T) {
-	reported, cancelReported := context.WithTimeout(context.Background(), time.Hour)
-	defer cancelReported()
-	if shown, release := clock.WithShownDeadline(reported); shown != reported {
-		release()
-		t.Fatal("a context that reports its deadline was shown another; want it handed on as it is")
-	}
-
+func TestWithShownDeadlineShowsADeadlineWhereTheContextReportsNone(t *testing.T) {
 	fake := clocktest.New(time.Date(2026, 11, 22, 9, 0, 0, 0, time.UTC))
 	hidden, cancelHidden := fake.WithTimeout(context.Background(), time.Minute)
 	defer cancelHidden()

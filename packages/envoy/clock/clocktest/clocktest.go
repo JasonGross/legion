@@ -9,14 +9,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type Fake struct {
 	mu      sync.Mutex
 	held    bool
-	wall    func() time.Time
 	now     time.Time
 	added   time.Duration
 	stepped time.Duration
@@ -29,7 +28,7 @@ var _ clock.Clock = (*Fake)(nil)
 
 func New(start time.Time) *Fake { return &Fake{now: start} }
 
-func Held() *Fake { return &Fake{held: true, wall: time.Now} }
+func Held() *Fake { return &Fake{held: true} }
 
 func WithNow(c clock.Clock, now func() time.Time) clock.Clock {
 	return nowFrom{Clock: c, now: now}
@@ -56,7 +55,7 @@ func (c *Fake) StepWall(d time.Duration) {
 
 func (c *Fake) nowLocked() time.Time {
 	if c.held {
-		return c.wall().Add(c.added)
+		return time.Now().Add(c.added)
 	}
 	return c.now
 }
@@ -64,7 +63,7 @@ func (c *Fake) nowLocked() time.Time {
 func (c *Fake) setLocked(at time.Time) {
 	c.changedLocked()
 	if c.held {
-		c.added = at.Sub(c.wall())
+		c.added = at.Sub(time.Now())
 		return
 	}
 	c.now = at
@@ -436,8 +435,8 @@ func (t *timer) Stop() bool {
 	if was {
 		c.disarmLocked(t)
 	}
-	t.drainLocked()
-	return was
+	drained := t.drainLocked()
+	return was || drained
 }
 
 func (t *timer) Reset(d time.Duration) bool {
@@ -458,20 +457,22 @@ func (t *timer) resetLocked(at time.Time) bool {
 	if was {
 		c.disarmLocked(t)
 	}
-	t.drainLocked()
+	drained := t.drainLocked()
 	fire := c.placeLocked(t, at)
 	c.mu.Unlock()
 	fire()
-	return was
+	return was || drained
 }
 
-func (t *timer) drainLocked() {
+func (t *timer) drainLocked() bool {
 	if t.c == nil {
-		return
+		return false
 	}
 	select {
 	case <-t.c:
+		return true
 	default:
+		return false
 	}
 }
 
