@@ -30,6 +30,8 @@ jobs:
     timeout-minutes: 45
     steps:
       - name: Free disk space
+        id: free-disk
+        background: true
         run: |
           df -h /
           sudo rm -rf -- \
@@ -235,6 +237,11 @@ jobs:
             exit 1
           fi
           printf '%s\n' "$settings" >> "$GITHUB_ENV"
+
+      - wait: free-disk
+
+      - name: Report free space before build
+        run: df -h /
 
       - name: Build and test
         # Leave time in the job to upload the Build Event Protocol even when this step times out.
