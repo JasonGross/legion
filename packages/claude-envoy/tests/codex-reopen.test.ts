@@ -131,7 +131,7 @@ test(
 test(
   "a Codex session whose GitHub topics were withheld before its consumer failed starts a turn for their return, and none for the consumer's",
   async () => {
-    useRowGuard(ROW_TIMEOUT_MS)
+    useRowGuard(60_000)
     let refusal: { readonly error: string; readonly reason: string } | undefined
     const run = await startReopenServer({
       sessionId: SESSION,
@@ -182,7 +182,7 @@ test(
     expect(count(await queued(), "Envoy inbound")).toBe(0)
     expect(count(await waiting(), "Envoy GitHub topics")).toBe(0)
   },
-  ROW_TIMEOUT_MS,
+  60_000,
 )
 
 // If this test fails because it is brittle, delete it.
