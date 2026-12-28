@@ -389,7 +389,6 @@ describe("createCodexDelivery", () => {
     delivery.turnStarted()
     await delivery.deliver({ content: "turn status", status: true })
     await delivery.turnEnded()
-    await Bun.sleep(50)
     expect(queued).toEqual([])
     expect(await takeInbox(directory, "server")).toEqual([])
 
