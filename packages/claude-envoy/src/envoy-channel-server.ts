@@ -51,7 +51,6 @@ import { REGISTRATION_SETTLE_MS, SHUTDOWN_SETTLE_MS } from "@legion/envoy-client
 import { LoggableError, messageFor, natsFailureReason } from "@legion/envoy-client/errors"
 import {
   inboundRestoredNoticeText,
-  inboundUnavailable,
   inboundUnavailableNoticeText,
   UNREACHED_RETRY_TEXT,
 } from "@legion/envoy-client/inbound-outage"
@@ -236,6 +235,7 @@ import {
   userTurnState,
   userTurnStateFile,
 } from "./user-turn-state"
+import { inboundUnavailableWithTopics } from "./withheld-topics-outage"
 
 const CHANNEL_INSTRUCTIONS =
   "Use Envoy tools to message sessions, subscribe to events or manage role claims. " +
@@ -2257,7 +2257,7 @@ function installRelay(
     await ledger.released(topics, settledShortKeys)
   }
 
-  const inboundOutage = inboundUnavailable(
+  const inboundOutage = inboundUnavailableWithTopics(
     (outage) => {
       const { line, told, wakes } = INBOUND_UNAVAILABLE_LINES[outage.kind]
       const retrying = registrations.retryingText(UNREACHED_RETRY_TEXT)
