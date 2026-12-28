@@ -1,4 +1,14 @@
-package main
+// Package cioptions tests the options that CI's jobs give to bazel build and to bazel test, in
+// .bazelrc, in setup-bazel and in the two workflows that run the commands.
+//
+// Bazel discards the analysis of a bazel build at the bazel test after it when an option of the
+// configuration differs between the two. So a test fails until bazel build has each option of bazel
+// test too, with the same values in the same order, or until leavesAnalysis lists the option as one
+// that does not change Bazel's analysis. The build step takes LEGION_TEST_SANDBOX from ~/.bazelrc,
+// because a pull request's run takes setup-bazel from its recorded base, which can be older than the
+// workflow. A change to the form of that line in sandbox-rc.sh therefore needs a build step that
+// accepts the old form as well.
+package cioptions
 
 import (
 	"fmt"
@@ -206,28 +216,10 @@ func readCIFiles(t *testing.T) map[string]string {
 	return files
 }
 
-// unknownTo gives the options of these that leave every test of every target with no key.
-func unknownTo(options [][2]string) []string {
-	var out []string
-	for _, o := range options {
-		if !harmlessOptions.MatchString(o[1]) && !harmlessFlags.MatchString(o[1]) && !runOptions.MatchString(o[1]) && !linkFlags.MatchString(o[1]) {
-			out = append(out, o[0]+": "+o[1])
-		}
-	}
-	return out
-}
-
-// Every option of the bazel test command of CI's jobs is one that the command's reader knows, wherever
-// it is written: one that is not leaves every test of every target with no key, so the change that adds
-// it fails here. A --config that no job takes is not read.
-func TestEveryOptionOfCIsBazelTestIsKnown(t *testing.T) {
-	options, unread := ciOptions(readCIFiles(t), "test")
-	for _, form := range unread {
-		t.Errorf("this test cannot tell which option Bazel gets from %s", form)
-	}
-	for _, o := range unknownTo(options) {
-		t.Errorf("testkeys does not know what this option makes Bazel compile, so no test would have a key: %s", o)
-	}
+// Each file that holds options of CI's bazel test gives the reader at least one: the comparison below
+// cannot see what an option does in a file where the reader finds none.
+func TestEachFileOfCIsOptionsGivesTheReaderAnOption(t *testing.T) {
+	options, _ := ciOptions(readCIFiles(t), "test")
 	for _, name := range ciOptionFiles {
 		if !slices.ContainsFunc(options, func(o [2]string) bool { return o[0] == name }) {
 			t.Errorf("no option of Bazel was found in %s", name)
@@ -344,8 +336,21 @@ func TestCIsBuildStepTakesOnlyTheLineThatSetupBazelWrites(t *testing.T) {
 	}
 }
 
-// An option that testkeys does not know fails the test above in each file and in each way that Bazel, a
-// shell or a workflow can write it.
+func plantedOptions(before, after map[string]string) []string {
+	had, _ := ciOptions(before, "test")
+	options, found := ciOptions(after, "test")
+	for _, o := range options {
+		if name, _, _ := strings.Cut(o[1], "="); name != "--config" && !slices.Contains(had, o) {
+			found = append(found, o[0]+": "+o[1])
+		}
+	}
+	return found
+}
+
+// An option that CI's bazel test takes is found in each file, and in each way that Bazel, a shell or
+// a workflow can write it, or else the reader says that it cannot read it. A --config is left out,
+// since it only names other lines. Where the option follows another one, the files it is compared
+// with already hold that other option alone, so the case does not rest on what .bazelrc holds today.
 func TestAnOptionThatCITakesIsFoundHoweverItIsWritten(t *testing.T) {
 	const rc, workflow = ".bazelrc", ".github/workflows/ci.yaml"
 	before := func(anchor, planted string) func(string) string {
@@ -358,6 +363,7 @@ func TestAnOptionThatCITakesIsFoundHoweverItIsWritten(t *testing.T) {
 	}
 	after := func(planted string) func(string) string { return func(text string) string { return text + planted } }
 	const flags, command = "            --jobs=64)\n", "--build_tests_only \\\n"
+	alone := map[string]string{"after another on one line": "build --keep_going\n", "on the next line": "build --keep_going\n"}
 	for name, c := range map[string]struct {
 		file, want string
 		plant      func(string) string
@@ -394,10 +400,10 @@ func TestAnOptionThatCITakesIsFoundHoweverItIsWritten(t *testing.T) {
 		"a program for --run_under":     {rc, "--run_under=//packages/other:program", after("test:ci --run_under=//packages/other:program\n")},
 	} {
 		t.Run(name, func(t *testing.T) {
-			files := readCIFiles(t)
+			files, known := readCIFiles(t), readCIFiles(t)
 			files[c.file] = c.plant(files[c.file])
-			options, unread := ciOptions(files, "test")
-			found := append(unknownTo(options), unread...)
+			known[c.file] += alone[name]
+			found := plantedOptions(known, files)
 			slices.Sort(found)
 			if found = slices.Compact(found); len(found) != 1 || !strings.Contains(found[0], c.want) {
 				t.Errorf("the options that fail are %q, want one that holds %q", found, c.want)
