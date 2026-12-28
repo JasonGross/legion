@@ -10,6 +10,7 @@ export interface CodexInboxItem {
   readonly content: string
   readonly eventId?: string
   readonly dispatchMessageId?: string
+  readonly dispatchAttempt?: number
   readonly cardDispatchMessageId?: string
   readonly take?: TakenMessage
   /** True for a status line, which only the `PostToolUse` hook takes and no sweep queues. */
@@ -218,13 +219,18 @@ export function fitStatusLine(content: string): string {
   return `${bytes.toString("utf8", 0, headEnd)}${mark}${bytes.toString("utf8", tailStart)}`
 }
 
+function dispatchItemLabel({ dispatchMessageId, dispatchAttempt }: CodexInboxItem): string {
+  const attempt = dispatchAttempt === undefined ? "" : `, attempt ${dispatchAttempt}`
+  return `${DISPATCH_ITEM_PREFIX}${dispatchMessageId}${attempt}):`
+}
+
 export function inboxContext(items: readonly CodexInboxItem[]): string {
   return [
     INBOX_CONTEXT_HEADER,
     ...items.map((item) =>
       item.dispatchMessageId === undefined
         ? item.content
-        : `${DISPATCH_ITEM_PREFIX}${item.dispatchMessageId}):\n${item.content}`,
+        : `${dispatchItemLabel(item)}\n${item.content}`,
     ),
   ].join("\n\n")
 }
