@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  When a registration is accepted after an outage in which the listener withheld the session's
+  GitHub topics, the session is told that they are followed again, and that a GitHub message may
+  be missing, also when a deeper outage was told before or after it. Before, only the end of the
+  deeper outage was told.
+time: 2026-12-28T00:50:00Z
+custom:
+    Issue: withheld-topics-told-at-recovery

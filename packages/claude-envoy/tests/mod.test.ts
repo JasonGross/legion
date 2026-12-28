@@ -508,7 +508,12 @@ function status(text: string): Promise<ModCallResults["session.message"]> {
   })
 }
 
-const NO_PROMPT_MS = 200
+/** Sends a card after what came before it, and checks that its prompt is the first one since `sent`. */
+async function nextPromptIsCard(sent: number, text: string, turnId: string): Promise<void> {
+  expect(await message(text)).toEqual({ as: "prompt" })
+  await turn(turnId, 1)
+  expect(submits.slice(sent)).toEqual([{ asUser: false, text }])
+}
 
 async function turn(turnId: string, requests: number, inside?: () => Promise<void>): Promise<void> {
   const { engine, turnStart, turnComplete } = started()
@@ -730,19 +735,14 @@ test("a status line to an idle session is a row, and no prompt goes out for it",
   expect(await status(line)).toEqual({ as: "row", uuid: appendedRow(stored + 1) })
   expect(appends[stored]).toEqual({ text: line, uuid: appendedRow(stored + 1) })
   expect((await rowReported(appendedRow(stored + 1))).wrote).toBe("message")
-  await Bun.sleep(NO_PROMPT_MS)
-  expect(submits.length).toBe(sent)
-  await turn("turn-after-status", 1)
-  await Bun.sleep(NO_PROMPT_MS)
-  expect(submits.length).toBe(sent)
+  await nextPromptIsCard(sent, "the first card after an idle status line", "turn-after-status")
 })
 test("a status line stored after a turn's last request is quoted by no prompt", async () => {
   const sent = submits.length
   await turn("turn-status-unread", 2, async () => {
     expect((await status("envoy:\n  notice: Envoy inbound restored")).as).toBe("row")
   })
-  await Bun.sleep(NO_PROMPT_MS)
-  expect(submits.length).toBe(sent)
+  await nextPromptIsCard(sent, "the first card after an unread status line", "turn-after-unread")
 })
 test("a subagent's turn inside the main turn is none of the main turn's", async () => {
   const { appended, engine, turnStart, turnComplete } = started()

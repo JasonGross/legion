@@ -638,7 +638,7 @@ describe("one registration", () => {
     expect(report.notices.map(noticeName)).toEqual(["Envoy inbound unavailable"]);
   });
 
-  test("a 503 no_grant or a lost relay subject after a told 503 repositories_unknown is told once more, as a session that receives nothing, and the restore after it says the session receives again", () => {
+  test("a 503 no_grant or a lost relay subject after a told 503 repositories_unknown is told once more, as a session that receives nothing, and the restore after it says both that the session receives again and that its GitHub topics are followed again", () => {
     for (const [failure, kind] of [
       [(outage: InboundUnavailable) => outage.refused(noGrant()), "refused"],
       [(outage: InboundUnavailable) => outage.noRelay(new Error(NO_RELAY)), "no_relay"],
@@ -660,12 +660,40 @@ describe("one registration", () => {
         "Envoy GitHub topics withheld",
         "Envoy inbound unavailable",
         "Envoy inbound restored",
+        "Envoy GitHub topics followed again",
       ]);
       expect(report.notices[1]).toContain(kind === "no_relay" ? NO_RELAY : NO_GRANT);
       expect(report.notices[1]).toContain("so it receives none");
       expect(report.notices[2]).toContain("so the session receives Envoy messages again");
-      expect(report.kinds).toEqual(["github_withheld", kind, kind]);
+      expect(report.notices[3]).toContain(
+        "A GitHub message the listener withheld meanwhile may be missing."
+      );
+      expect(report.kinds).toEqual(["github_withheld", kind, kind, "github_withheld"]);
+
+      report.at(61_000);
+      failure(report.outage);
+      report.at(76_000);
+      report.outage.accepted();
+      expect(report.kinds.slice(4)).toEqual([kind, kind]);
     }
+  });
+
+  test("a 503 repositories_unknown after a told 503 no_grant is not told while the session receives nothing, and the restore says that its GitHub topics are followed again too", () => {
+    const report = reportWording();
+
+    report.outage.refused(noGrant());
+    report.at(15_000);
+    report.outage.refused(repositoriesUnknown());
+    expect(report.kinds).toEqual(["refused"]);
+    report.at(30_000);
+    report.outage.accepted();
+
+    expect(report.notices.map(noticeName)).toEqual([
+      "Envoy inbound unavailable",
+      "Envoy inbound restored",
+      "Envoy GitHub topics followed again",
+    ]);
+    expect(report.kinds).toEqual(["refused", "refused", "github_withheld"]);
   });
 
   test("a 503 repositories_unknown after a told bus-outage 503 is told once more, and a bus-outage 503 after a told 503 repositories_unknown is not", () => {

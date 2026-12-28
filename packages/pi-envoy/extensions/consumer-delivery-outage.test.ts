@@ -199,6 +199,31 @@ describe("consumer delivery", () => {
   );
 
   test(
+    "GitHub topics withheld before the session's consumer failed are told as followed again beside the consumer's return",
+    inRow(async () => {
+      const session = await bootConsumer("consumer-withheld-then-refused", {
+        refuse: { status: 503, reason: "repositories_unknown" },
+      });
+      try {
+        expect(session.cards("Envoy GitHub topics withheld")).toHaveLength(1);
+        session.refuse({ status: 503, reason: "consumer_error" });
+        await session.tick();
+        await until(
+          "the card of the consumer's failure",
+          rowProbe(() => session.cards("Envoy inbound unavailable").length === 1)
+        );
+
+        session.accept();
+        await session.tick();
+        expect(session.cards("Envoy inbound restored")).toHaveLength(1);
+        expect(session.cards("Envoy GitHub topics followed again")).toHaveLength(1);
+      } finally {
+        await session.stop();
+      }
+    })
+  );
+
+  test(
     "a registration the listener refuses is told at once",
     inRow(async () => {
       const session = await bootConsumer("consumer-refused-at-once", {

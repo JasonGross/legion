@@ -128,6 +128,63 @@ test(
   ROW_TIMEOUT_MS,
 )
 
+test(
+  "a Codex session whose GitHub topics were withheld before its consumer failed starts a turn for their return, and none for the consumer's",
+  async () => {
+    useRowGuard(ROW_TIMEOUT_MS)
+    let refusal: { readonly error: string; readonly reason: string } | undefined
+    const run = await startReopenServer({
+      sessionId: SESSION,
+      args: ["--host", "codex"],
+      env: (stateDirectory) => ({ PLUGIN_DATA: stateDirectory }),
+      prepare: codexSession,
+      onRequest: (method, path) =>
+        method === "POST" && path === "/v1/interests/subscribe" && refusal !== undefined
+          ? Response.json(refusal, { status: 503 })
+          : undefined,
+      releases,
+    })
+    const { state } = run
+    const queued = (): Promise<string> =>
+      readFile(join(run.stateDirectory, QUEUED), "utf8").catch(() => "")
+    const waiting = async (): Promise<string> => {
+      const directory = join(codexInboxDirectory(run.stateDirectory, SESSION), "waiting")
+      const names = await readdir(directory).catch(() => [] as string[])
+      const lines = await Promise.all(
+        names.map((name) => readFile(join(directory, name), "utf8").catch(() => "")),
+      )
+      return lines.join("\n")
+    }
+
+    refusal = { error: "the repositories could not be read", reason: "repositories_unknown" }
+    await waitFor(
+      async () => count(await queued(), "Envoy GitHub topics withheld") === 1,
+      "the withheld GitHub topics to be queued as a turn",
+      state,
+    )
+    refusal = { error: "the consumer could not be read", reason: "consumer_error" }
+    await waitFor(
+      async () => count(await waiting(), "Envoy inbound unavailable") === 1,
+      "the failed consumer told as a waiting status line",
+      state,
+    )
+    refusal = undefined
+    await waitFor(
+      async () => count(await waiting(), "Envoy inbound restored") === 1,
+      "the consumer's return told as a waiting status line",
+      state,
+    )
+    await waitFor(
+      async () => count(await queued(), "Envoy GitHub topics followed again") === 1,
+      "the return of the GitHub topics to be queued as a turn",
+      state,
+    )
+    expect(count(await queued(), "Envoy inbound")).toBe(0)
+    expect(count(await waiting(), "Envoy GitHub topics")).toBe(0)
+  },
+  ROW_TIMEOUT_MS,
+)
+
 // If this test fails because it is brittle, delete it.
 test(
   "a stop while a Codex session's start waits on its flush ends the start at once, and the server exits leaving no connection open",

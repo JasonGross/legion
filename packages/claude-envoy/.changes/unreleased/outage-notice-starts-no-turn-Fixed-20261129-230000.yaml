@@ -9,7 +9,9 @@ body: |-
   first request of the next turn reads it. In a Codex session it waits in the plugin's inbox for
   the `PostToolUse` hook's next tool call and never goes to `codex queue`. The notices that the
   listener withholds the session's GitHub topics, and follows them again, still start a turn,
-  since a withheld GitHub message may be lost. A Legion pane is unchanged.
+  since a withheld GitHub message may be lost, also when the session's consumer failed
+  during the same outage. In a Codex session, a status line longer than one hook context is cut
+  in its middle, so it holds back no line behind it. A Legion pane is unchanged.
 time: 2026-11-29T23:00:00Z
 custom:
     Issue: outage-notice-starts-no-turn

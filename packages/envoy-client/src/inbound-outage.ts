@@ -117,7 +117,11 @@ export interface InboundUnavailable {
 export interface InboundUnavailableOptions {
   readonly now?: () => number;
   readonly firstOpenBoundMs?: number;
-  readonly restored?: (told: InboundOutage) => void;
+  /**
+   * Told of the deepest outage once a registration is accepted, and then of withheld GitHub topics
+   * too when they were withheld during it, since a GitHub message may have been lost meanwhile.
+   */
+  readonly restored?: (ended: InboundOutage) => void;
   readonly held?: (relayMissing: string | undefined) => void;
   readonly stopping?: () => boolean;
 }
@@ -133,14 +137,17 @@ export function inboundUnavailable(
   }: InboundUnavailableOptions = {}
 ): InboundUnavailable {
   let told: InboundOutage | undefined;
+  let withheld: InboundOutage | undefined;
   let everAccepted = false;
   let heldSince: number | undefined;
   let unansweredSince: number | undefined;
   const say = (kind: InboundOutageKind, error: unknown) => {
     if (stopping()) return;
+    const outage: InboundOutage = { kind, why: messageFor(error) };
+    if (kind === "github_withheld") withheld = outage;
     if (told !== undefined && OUTAGE_DEPTH[kind] <= OUTAGE_DEPTH[told.kind]) return;
-    told = { kind, why: messageFor(error) };
-    tell(told);
+    told = outage;
+    tell(outage);
   };
   return {
     noRelay(error, relayMissing) {
@@ -168,9 +175,12 @@ export function inboundUnavailable(
       everAccepted = true;
       unansweredSince = undefined;
       const last = told;
+      const github = withheld;
       if (last === undefined || stopping()) return;
       told = undefined;
+      withheld = undefined;
       restored?.(last);
+      if (github !== undefined && last.kind !== github.kind) restored?.(github);
     },
   };
 }
