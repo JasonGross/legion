@@ -197,12 +197,26 @@ The three share one module, which pins their dependency versions, and one image;
   The keyed layer owns original-byte hashing, bounded reads and the decision never to execute a repeat already observed in flight.
   Such a repeat discards file payloads through a private Go-derived multipart reader paired with one metadata-only standard count parser, retaining or spooling no file payload; ordinary uploads retain the standard parser and its temporary-file lifecycle (`internal/dispatch/api/artifact_upload_multipart.md`).
 
+- The source issue owns task custody, confirmation, release, reports and failure rounds. A write that needs current authority from a different executing issue locks both owners in key order.
+  A plan edit that changes the wait graph acquires the existing dependency lock before reading the plans or taking the affected issue locks.
+  A take binds its saved request and readiness revision to one immutable attempt and that attempt's input edges.
+  The first confirmed launch fixes its location and checkout revision, and a worker proves that launch again before receiving work.
+  A release closes the task before the team inspects its launches and opens it only with the closed task's end proof.
+
+- The issue workflow route reads a single PostgreSQL snapshot of the selected plan, attempts, launches, standing reports, check states and recorded delivery.
+  When a check fails, the write records which confirmed checks still owe a report and joins overlapping rounds before returning the named work.
+  The snapshot, take and confirmation read only the stored issue facts.
+
+- Before enabling qualified plan references from the daemon, the deployment owner confirms that compatible Dispatch processes are ready and verifies the departure of every incompatible serving process. The database records the confirmation under the dependency lock, which the plan and relationship writers share. The registration floor survives deletion of the last cross-issue need. The [server process guide](../../docs/site/src/content/docs/dispatch/server/processes.md) describes the resulting rollout behavior.
+
 - A Legion launch has one initial report receipt.
   A correction names its returned predecessor and has its own receipt.
-  Repeating either submission returns that receipt, even after it was returned or an HTTP request key expired.
-  An issue's transaction orders launch retirement and report acceptance; cancellation after acceptance keeps the receipt without allowing it to advance work.
+  An exact retry returns its original receipt in its current disposition after retirement or expiry of an HTTP request key.
   A proven worker session may submit its bound report while its daemon is unavailable.
-  Accepting a report does not approve or certify its work; an older daemon and plugin keep using the legacy handoff and step records.
+  A correctly bound late report from a closed task or retired task launch creates a historical receipt without advancing the plan.
+  For a late tester report, Dispatch uses the applicable results at its tested revision once. If they are inconclusive, it tells the architect and does not decide the report later.
+  Accepting a report does not certify its work.
+  Older daemons and plugins keep using the legacy handoff and step records.
 
 - `envoybus.RoleService` is Dispatch's client of Envoy's role service, on a NATS connection of its own; no production call starts it.
   It takes the `send` and `read` endpoints alone, refuses any other subject before it connects, and reads neither body.
@@ -217,6 +231,11 @@ The three share one module, which pins their dependency versions, and one image;
   NATS refuses a send by its subject and names no request, so a refusal that can be another request's reads as one that the service can have taken.
 
 - Dispatch, not the daemon, posts the `merge-window` check; its conflict questions go to `cmd/merge-window`, which has no authentication of its own, so its deployment admits Dispatch's pods alone.
+
+- The merge-window reconcile lease also covers the default-branch metadata refresh, including on deployments with no window repositories.
+  The refresh rereads a repository once its last successful answer is an hour old, and records a retry time when GitHub refuses a read.
+  GitHub reads finish before Dispatch opens the transaction that stores a default branch and its finalized-event corrections.
+  The repository lock and correction writes share that transaction's 15-second deadline.
 
 - Dispatch's hourly leased pass (`internal/dispatch/hnswfreeze`) freezes each HNSW heap before wraparound autovacuum is due, on one counted direct PostgreSQL connection, with `INDEX_CLEANUP OFF`, so ordinary autovacuum keeps index cleanup.
   Its live proofs (`internal/dispatch/hnswfreeze/freezetest`, `cmd/dispatch-freeze-test`) are app-owned proof support, not server maintenance.
@@ -307,6 +326,11 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Which `before_merge` checks of an issue apply to a pull request is one function, `internal/dispatch/checkapply`'s `ChecksForPR`, which the results read, the check states settler and the merge bot's gate call.
   A check that names branches applies to the pull requests on them, and one that names none to the pull requests on branches no check names.
+  The settler publishes the applicable check IDs for each pull at its current and retained heads, with its branch and the selected Verification version.
+  A generated merger, tester judgment and repair use that scope, not the union of checks at a shared commit.
+  Missing or stale scope holds a merge. An explicitly empty scope adds no check gate.
+  Each of these writes leaves a database mark until a publisher records the new scope: a pull request's head, former heads, fork claim and window fact, a merge-window repository, an issue's link to a pull request, an issue's repository, parent or project, a project's default repository or approval requirement, a new Verification version, and an approval decision on a Verification document.
+  A writer that only updates verdicts cannot clear that mark, and an older publisher that does not record scope cannot clear it either.
 
 - A check state is published from an answer, never from a failure to get one.
   When a read of CI returns an error, the settler keeps the last published state and tries again, since publishing `unknown` and then the same state again floods every reader of the event log.
@@ -566,6 +590,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   `internal/rolenotice` cuts a long field and refuses none, because a letter the bus refuses would end a message in silence.
 
 - The daemon, another Go module, cannot import `internal/`, so a package it needs sits at this module's root, as `listenerwire` does, which every Go client of the listener's `/v1` API uses.
+  `dispatchwire/report` defines the public Go types for plan records, task workflow requests and snapshots, and report receipts.
+  Dispatch keeps the storage and settlement of those records in `internal/dispatch/workflowstore`.
   Public packages of aliases and forwarders stand for the listener's and the bus's internal code, so that Dispatch's tests and its load test need not import it, and each definition stays in the one place that describes it.
   The test kits among them are for tests alone: a kit that hands out the bus's raw connection or opens the listener's stores is a `testonly` Bazel library, so no shipped binary links it.
 
@@ -713,7 +739,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 ## Decisions
 
-- Envoy holds no Legion workflow policy: the daemon decides what to do, and Envoy moves events to the right session.
+- Dispatch decides which tasks are ready, who holds each attempt and which evidence counts.
+  The daemon reconciles those decisions, and the Envoy listener moves events to the right session.
 
 - `agent-secrets` runs one command with the secrets in its environment, never the shell's.
   For a secret behind the broker's airlock, the command gets a placeholder and a proxy that puts the real credential only into requests its rules allow, so the session never holds the value.
