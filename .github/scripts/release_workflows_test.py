@@ -238,6 +238,34 @@ def oci_bytes(digest):
     return packed("index.json", {"manifests": [{"digest": digest}]})
 
 
+def single_platform_oci_archive():
+    files = {"oci-layout": b'{"imageLayoutVersion":"1.0.0"}'}
+
+    def blob(media_type, payload):
+        data = json.dumps(payload).encode()
+        digest = hashlib.sha256(data).hexdigest()
+        files[f"blobs/sha256/{digest}"] = data
+        return {"mediaType": media_type, "digest": f"sha256:{digest}", "size": len(data)}
+
+    config = blob("application/vnd.oci.image.config.v1+json", {
+        "architecture": "amd64", "os": "linux", "rootfs": {"type": "layers", "diff_ids": []},
+    })
+    manifest_type = "application/vnd.oci.image.manifest.v1+json"
+    manifest = blob(manifest_type, {
+        "schemaVersion": 2, "mediaType": manifest_type, "config": config, "layers": [],
+    })
+    files["index.json"] = json.dumps({
+        "schemaVersion": 2, "mediaType": "application/vnd.oci.image.index.v1+json", "manifests": [manifest],
+    }).encode()
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as archive:
+        for name, data in files.items():
+            member = tarfile.TarInfo(f"./{name}")
+            member.size = len(data)
+            archive.addfile(member, io.BytesIO(data))
+    return buffer.getvalue(), manifest["digest"]
+
+
 def sparse_match(path, patterns, cone):
     if not patterns or (cone and "/" not in path):
         return True
@@ -334,6 +362,12 @@ case $program in
       if grep -Fxq "$(printf 'image\t%s' "$1")" "$EVENTS"; then
         printf 'digest=%s\nsigned=true\n' "$3"
       fi
+    elif [[ ${FIXTURE_NATS_ATTESTED:-} == true && $1 == "ghcr.io/cybermonklabs/legion/ci:nats-hub-sha-$GITHUB_SHA" ]]; then
+      [ "$2 $3 $4" = "release-envoy-infra.yaml $FIXTURE_DIGEST --allow-unsigned" ]
+      event nats-check "$1"
+      if grep -Fxq "$(printf 'image\t%s' "$1")" "$EVENTS"; then
+        printf 'digest=%s\nsigned=false\n' "$3"
+      fi
     fi ;;
   release-publish-index.sh) event index "$1"; printf 'digest=%s\nsigned=false\n' "$FIXTURE_DIGEST" ;;
   skopeo)
@@ -347,13 +381,27 @@ case $program in
       tar -xOf "$archive" "./blobs/sha256/${digest#sha256:}"
       exit
     fi
+    if [[ $1 == copy && ${*: -1} == docker://*:nats-hub-sha-* ]]; then
+      event nats-push-attempt "${*: -1}" "${@: -2:1}"
+    fi
     [ "$1 $2 $3" = 'copy --all --preserve-digests' ]
+    if [[ $4 == --dest-oci-accept-uncompressed-layers && $5 == --digestfile &&
+      ${7:-} == "oci-archive:$RUNNER_TEMP/nats-hub-oci/nats-hub.oci.tar" && ${8:-} == oci:* ]]; then
+      layout=${8#oci:}
+      mkdir -p "$layout"
+      tar -xf "${7#oci-archive:}" -C "$layout"
+      jq -er '.manifests[0].digest' "$layout/index.json" > "$6"
+      event nats-stage "$layout" "$(<"$6")"
+      exit
+    fi
     if [ "$4" = --digestfile ]; then
       tar -xOf "${6#oci-archive:}" --wildcards '*index.json' | jq -er '.manifests[0].digest' > "$5"
     else
       [[ $5 == docker://* ]]
       if [[ $5 == docker://*:postgres-fixture-sha-* ]]; then
         cp "${4#oci-archive:}" "$RUNNER_TEMP/postgres-registry.tar"
+      elif [[ $4 == oci:* && $5 == docker://*:nats-hub-sha-* ]]; then
+        jq -er '.manifests[0].digest' "${4#oci:}/index.json" > "$EVENTS.pushed"
       elif [[ $4 == oci-archive:* ]]; then
         tar -xOf "${4#oci-archive:}" --wildcards '*index.json' | jq -er '.manifests[0].digest' > "$EVENTS.pushed"
       fi
@@ -369,7 +417,12 @@ case $program in
         grep -Fxq -- "$3" "$RUNNER_TEMP/loaded-images"
         event judge receiver "$3" ;;
       'buildx imagetools inspect --raw') printf '{"annotations":{"org.opencontainers.image.revision":"%s"}}\n' "$GITHUB_SHA" ;;
-      'buildx imagetools inspect --format') cat "$EVENTS.pushed" ;;
+      'buildx imagetools inspect --format')
+        if [[ ${6:-} == *:nats-hub-sha-* && -n ${FIXTURE_NATS_READBACK_DIGEST:-} ]]; then
+          printf '%s\n' "$FIXTURE_NATS_READBACK_DIGEST"
+        else
+          cat "$EVENTS.pushed"
+        fi ;;
       *) exit 2 ;;
     esac ;;
   gh)
@@ -407,7 +460,8 @@ case $program in
               printf '{"draft":%s,"prerelease":%s,"assets":[]}\n' "$draft" "$prerelease"
             fi ;;
         esac ;;
-      'attestation verify') exit 1 ;;
+      'attestation verify')
+        [[ ${FIXTURE_NATS_ATTESTED:-} == true && $3 == "oci://ghcr.io/cybermonklabs/legion/ci@$FIXTURE_DIGEST" ]] ;;
       *) event unanswered "${*//$'\n'/ }"; exit 2 ;;
     esac ;;
   bazel)
@@ -1711,6 +1765,7 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
         image = "ghcr.io/cybermonklabs/legion/ci"
         self.assertEqual(run.ledger("inspect"), [("inspect", f"docker://{image}:postgres-fixture-sha-{run.sha}"),
                                                   ("inspect", f"docker://{image}@{POSTGRES_DIGEST}")])
+        self.assertIn(("attest-image", image, IMAGE_DIGEST), run.ledger("attest-image"))
         self.assertIn(("attest-image", image, POSTGRES_DIGEST), run.ledger("attest-image"))
         self.assertEqual(run.ledger("replaced"), [])
         self.assertEqual({job for job, result in run.results.items() if result["result"] == "skipped"},
@@ -1778,6 +1833,45 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
         self.assertIn(dist_read, retried)
         self.assertNotIn(("attest", DIST_IMAGE), retried)
         self.assertNotIn(("image", dist_tag), retried)
+
+    def test_nats_attestation_does_not_hide_a_missing_source_tag(self):
+        def already_attested(run):
+            run.base["FIXTURE_NATS_ATTESTED"] = "true"
+
+        run = WorkflowRun("nats-attested", self.world("nats-attested"),
+                          on_before_job={"infra_publish/publish": already_attested})
+        image = "ghcr.io/cybermonklabs/legion/ci"
+        tag = f"{image}:nats-hub-sha-{run.sha}"
+        [(_, layout, staged_digest)] = run.ledger("nats-stage")
+        self.assertEqual(staged_digest, IMAGE_DIGEST)
+        self.assertFalse(Path(layout).parent.exists())
+        self.assertEqual(run.ledger("nats-check"), [("nats-check", tag)])
+        self.assertEqual(run.ledger("image").count(("image", tag)), 1)
+        self.assertNotIn(("attest-image", image, IMAGE_DIGEST), run.ledger("attest-image"))
+        run.rerun_call("infra_publish")
+        self.assertEqual(run.ledger("nats-check"), [("nats-check", tag), ("nats-check", tag)])
+        self.assertEqual(run.ledger("image").count(("image", tag)), 1)
+        self.assertNotIn(("attest-image", image, IMAGE_DIGEST), run.ledger("attest-image"))
+        self.assertEqual(run.ledger("nats-push-attempt"),
+                         [("nats-push-attempt", f"docker://{tag}", f"oci:{layout}")])
+
+    def test_wrong_nats_archive_never_attempts_registry_copy(self):
+        archive, digest = single_platform_oci_archive()
+        self.assertNotEqual(digest, IMAGE_DIGEST)
+        run = WorkflowRun("nats-wrong-archive", self.world("nats-wrong-archive"),
+                          plant={"nats-hub-oci": lambda _: {"nats-hub.oci.tar": archive}})
+        job = "infra_publish/publish"
+        self.assertEqual(run.job_results[job]["result"], "failure")
+        self.assertEqual(run.ledger("nats-push-attempt"), [])
+        image = "ghcr.io/cybermonklabs/legion/ci"
+        self.assertNotIn(("image", f"{image}:nats-hub-sha-{run.sha}"), run.ledger("image"))
+        [(_, layout, staged_digest)] = run.ledger("nats-stage")
+        self.assertEqual(staged_digest, digest)
+        self.assertFalse(Path(layout).parent.exists())
+        [(_, _, step, error)] = [row for row in run.ledger("failure") if row[1] == job]
+        self.assertEqual(step, "Push the NATS image")
+        self.assertIn(f"NATS archive has digest {digest}; expected {IMAGE_DIGEST}.", error)
+        self.assertNotIn(("attest-image", image, IMAGE_DIGEST), run.ledger("attest-image"))
 
     def test_stopped_batches_publish_nothing(self):
         tag = "pi-envoy-v33.4.5"
