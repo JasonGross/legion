@@ -28,7 +28,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - `event-jobs code-survival` runs apart from the servers, reads GitHub pull request facts through the event store's scoped views, and from GitHub where the store lacks them, and writes counts from a replay of the default branch, not its patches.
 
-- `event-jobs git-facts`, in the same binary, also runs apart from the servers: it fetches each listed repository's default branch and pull request heads into a clone that its runs keep, and writes the merge, proof-file, conflict, review-fix and approval facts that only git answers.
+- `event-jobs git-facts`, in the same binary, also runs apart from the servers: it fetches each listed repository's default branch and pull request heads into a clone that its runs keep, and writes the merge, proof-file, conflict and review-fix facts that only git answers, and approval facts from GitHub's reviews.
   After a repository's first run, it reads pull request facts from the event store alone.
 
 - The audit reader (`cmd/audit-reader`, `internal/auditreader`) runs apart from the servers and stores nothing: it subscribes to the hub's JetStream audit events under a callout kind of its own and writes a line for each answer to a stream's create, update, delete or restore, with who asked and whether that client is one of the makers its deployment lists.
@@ -149,7 +149,7 @@ The three share one module, which pins their dependency versions, and one image;
   A new route is a `/api/v2` row file, and only a test hook is a new `/api/v1` file.
 
 - Remove a route in the release after its last caller stops using it.
-  Expand a schema in one release and contract it in the next, after builds that need the old schema have stopped (see the [store's rolling release guidance](internal/dispatch/store/README.md#rolling-releases)).
+  Expand a schema in one release and contract it in a later one, once no running build uses the old shape (see the [store's rolling release guidance](internal/dispatch/store/README.md#rolling-releases)).
 
 - Dispatch resolves any listener data a write needs before opening the write transaction (`resolveThenLock` in `internal/dispatch/api/envoy_resolve.go`).
   A transaction appending events for several owners takes all their locks with `events.Broker.LockOwners` before its first `Append`, so concurrent writers take locks in the same order.
